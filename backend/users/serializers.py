@@ -171,6 +171,10 @@ class TestResultSerializer(serializers.ModelSerializer):
     student_program = serializers.SerializerMethodField()
     program = serializers.SerializerMethodField()
     ficha = serializers.SerializerMethodField()
+    competency_scores = serializers.SerializerMethodField()
+    listening_score = serializers.SerializerMethodField()
+    reading_score = serializers.SerializerMethodField()
+    grammar_score = serializers.SerializerMethodField()
 
     class Meta:
         model = TestResult
@@ -189,6 +193,10 @@ class TestResultSerializer(serializers.ModelSerializer):
             'total_questions',
             'speaking_score',
             'writing_score',
+            'listening_score',
+            'reading_score',
+            'grammar_score',
+            'competency_scores',
             'level_scores',
             'feedback',
             'duration',
@@ -200,6 +208,44 @@ class TestResultSerializer(serializers.ModelSerializer):
             'id': {'read_only': True},
             'created_at': {'read_only': True},
         }
+
+    def _extract_competency_scores(self, obj) -> dict:
+        proc = obj.process if isinstance(obj.process, dict) else {}
+        stored = proc.get('competencyScores') if isinstance(proc.get('competencyScores'), dict) else {}
+        by_ab = (proc.get('breakdown') or {}).get('by_ability') if isinstance(proc.get('breakdown'), dict) else {}
+
+        def _pick(skill: str, fallback: int = 0) -> int:
+            if skill in stored and stored[skill] is not None:
+                try:
+                    return max(0, min(100, int(round(float(stored[skill])))))
+                except (ValueError, TypeError):
+                    pass
+            if isinstance(by_ab, dict) and skill in by_ab and isinstance(by_ab[skill], dict):
+                try:
+                    return max(0, min(100, int(round(float(by_ab[skill].get('score', 0))))))
+                except (ValueError, TypeError):
+                    pass
+            return fallback
+
+        return {
+            'Listening': _pick('Listening', 0),
+            'Speaking': _pick('Speaking', int(obj.speaking_score or 0)),
+            'Writing': _pick('Writing', int(obj.writing_score or 0)),
+            'Reading': _pick('Reading', 0),
+            'Grammar': _pick('Grammar', 0),
+        }
+
+    def get_competency_scores(self, obj):
+        return self._extract_competency_scores(obj)
+
+    def get_listening_score(self, obj):
+        return self._extract_competency_scores(obj)['Listening']
+
+    def get_reading_score(self, obj):
+        return self._extract_competency_scores(obj)['Reading']
+
+    def get_grammar_score(self, obj):
+        return self._extract_competency_scores(obj)['Grammar']
 
     def get_user_name(self, obj):
         return f"{obj.user.person.first_name} {obj.user.person.last_name}"

@@ -16,8 +16,25 @@
 # ==============================================================================
 set -euo pipefail
 
+# Evitar conversión automática de rutas POSIX (/run/secrets, /vault/...) en Git Bash / MSYS2
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL="*"
+
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${PROJECT_DIR}"
+
+# Detectar intérprete Python funcional (compatible con Linux VPS y Windows Git Bash)
+PYTHON_BIN=""
+for candidate in python3 python; do
+  if command -v "${candidate}" >/dev/null 2>&1 && "${candidate}" -c "import json" >/dev/null 2>&1; then
+    PYTHON_BIN="${candidate}"
+    break
+  fi
+done
+if [ -z "${PYTHON_BIN}" ]; then
+  echo "[ERROR] Se requiere python3 o python en el PATH para procesar JSON de Vault." >&2
+  exit 1
+fi
 
 COMPOSE_FILES=(
   -f docker-compose.yml
@@ -47,30 +64,42 @@ for arg in "$@"; do
   esac
 done
 
-# Cargar parámetros no sensibles del .env (dominio, IP, puertos)
+# Cargar parámetros no sensibles del .env de forma segura (tolerando CRLF, espacios y <> sin evaluar como shell)
 if [ ! -f .env ]; then
   echo "[ERROR] No existe .env en ${PROJECT_DIR}. Copia .env.example a .env primero." >&2
   exit 1
 fi
-set -a
-# shellcheck disable=SC1091
-source .env
-set +a
+while IFS= read -r line || [ -n "${line}" ]; do
+  line="${line%$'\r'}"
+  case "${line}" in
+    ""|\#*) continue ;;
+    *=*)
+      key="${line%%=*}"
+      val="${line#*=}"
+      key="${key#"${key%%[![:space:]]*}"}"
+      key="${key%"${key##*[![:space:]]}"}"
+      if [[ "${key}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        if [[ ( "${val}" == \"*\" && "${val}" == *\" ) || ( "${val}" == \'*\' && "${val}" == *\' ) ]]; then
+          val="${val:1:${#val}-2}"
+        fi
+        export "${key}=${val}"
+      fi
+      ;;
+  esac
+done < .env
 
 mkdir -p "${VAULT_INIT_DIR}" "${APPROLE_DIR}" ./certbot/conf ./certbot/www ./proxy/logs
-chmod 700 "${VAULT_INIT_DIR}" "${APPROLE_DIR}"
-
-# Garantizar la red docker compartida
-if ! docker network inspect worklex_network >/dev/null 2>&1; then
-  docker network create worklex_network >/dev/null
-fi
+chmod 700 "${VAULT_INIT_DIR}"
+chmod 755 "${APPROLE_DIR}"
+# Garantizar escritura de logs de Nginx/ModSecurity (uid 101) en Linux VPS y local
+chmod 777 ./proxy/logs 2>/dev/null || true
 
 gen_secret() {
   local length="${1:-40}"
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -base64 64 | tr -dc 'A-Za-z0-9@#%+=_' | head -c "${length}"
   else
-    python3 -c "import secrets, string; alphabet=string.ascii_letters+string.digits+'@#%+='; print(''.join(secrets.choice(alphabet) for _ in range(${length})))"
+    "${PYTHON_BIN}" -c "import secrets, string; alphabet=string.ascii_letters+string.digits+'@#%+='; print(''.join(secrets.choice(alphabet) for _ in range(${length})))"
   fi
 }
 
@@ -103,8 +132,8 @@ done
 # 2. Inicializar Vault si aún no está inicializado
 echo "[2/6] Verificando estado de inicialización y sellado..."
 INIT_STATUS="$(docker exec -e VAULT_ADDR="http://127.0.0.1:8200" worklex_vault vault status -format=json 2>/dev/null || true)"
-IS_INITIALIZED="$(printf '%s' "${INIT_STATUS}" | python3 -c "import sys, json; d=json.load(sys.stdin); print(str(d.get('initialized', False)).lower())" 2>/dev/null || echo "false")"
-IS_SEALED="$(printf '%s' "${INIT_STATUS}" | python3 -c "import sys, json; d=json.load(sys.stdin); print(str(d.get('sealed', True)).lower())" 2>/dev/null || echo "true")"
+IS_INITIALIZED="$(printf '%s' "${INIT_STATUS}" | "${PYTHON_BIN}" -c "import sys, json; d=json.load(sys.stdin); print(str(d.get('initialized', False)).lower())" 2>/dev/null || echo "false")"
+IS_SEALED="$(printf '%s' "${INIT_STATUS}" | "${PYTHON_BIN}" -c "import sys, json; d=json.load(sys.stdin); print(str(d.get('sealed', True)).lower())" 2>/dev/null || echo "true")"
 
 if [ "${IS_INITIALIZED}" != "true" ]; then
   echo "  -> Vault no inicializado. Ejecutando 'vault operator init' (Shamir 3/2)..."
@@ -124,8 +153,8 @@ if [ "${IS_SEALED}" = "true" ]; then
     exit 1
   fi
   echo "  -> Desbloqueando Vault con 2 de 3 llaves Shamir..."
-  KEY1="$(python3 -c "import json; print(json.load(open('${VAULT_KEYS_FILE}'))['unseal_keys_b64'][0])")"
-  KEY2="$(python3 -c "import json; print(json.load(open('${VAULT_KEYS_FILE}'))['unseal_keys_b64'][1])")"
+  KEY1="$("${PYTHON_BIN}" -c "import sys, json; print(json.load(sys.stdin)['unseal_keys_b64'][0])" < "${VAULT_KEYS_FILE}")"
+  KEY2="$("${PYTHON_BIN}" -c "import sys, json; print(json.load(sys.stdin)['unseal_keys_b64'][1])" < "${VAULT_KEYS_FILE}")"
   docker exec -e VAULT_ADDR="http://127.0.0.1:8200" worklex_vault vault operator unseal "${KEY1}" >/dev/null
   docker exec -e VAULT_ADDR="http://127.0.0.1:8200" worklex_vault vault operator unseal "${KEY2}" >/dev/null
   unset KEY1 KEY2
@@ -136,14 +165,14 @@ fi
 
 if [ "${UNSEAL_ONLY}" = "true" ]; then
   echo "[OK] Unseal completado. Reiniciando Vault Agent..."
-  docker compose "${COMPOSE_FILES[@]}" up -d vault_agent
+  docker compose "${COMPOSE_FILES[@]}" up -d --force-recreate vault_agent
   exit 0
 fi
 
 # Obtener VAULT_TOKEN temporalmente solo para aprovisionamiento
 ROOT_TOKEN="${VAULT_ROOT_TOKEN:-}"
 if [ -z "${ROOT_TOKEN}" ] && [ -s "${VAULT_KEYS_FILE}" ]; then
-  ROOT_TOKEN="$(python3 -c "import json; print(json.load(open('${VAULT_KEYS_FILE}'))['root_token'])")"
+  ROOT_TOKEN="$("${PYTHON_BIN}" -c "import sys, json; print(json.load(sys.stdin)['root_token'])" < "${VAULT_KEYS_FILE}")"
 fi
 if [ -z "${ROOT_TOKEN}" ]; then
   echo "[ERROR] Define VAULT_ROOT_TOKEN o asegúrate de tener ${VAULT_KEYS_FILE}." >&2
@@ -183,21 +212,62 @@ chmod 644 "${APPROLE_DIR}/role_id" "${APPROLE_DIR}/secret_id"
 unset ROLE_ID SECRET_ID
 echo "  -> AppRole 'worklex-agent' configurado en ${APPROLE_DIR}."
 
-# 5. Cargar secretos en Vault KV v2 (sin imprimir ningún valor en consola)
+# 5. Cargar secretos en Vault KV v2 (preservando valores existentes en Vault si no se redefinen; sin imprimir valores)
 echo "[4/6] Cargando secretos de WorkLex en Vault KV v2 (secret/worklex/*)..."
-V_DJANGO_SECRET_KEY="${DJANGO_SECRET_KEY:-$(gen_secret 64)}"
-V_JWT_SECRET_KEY="${JWT_SECRET_KEY:-$(gen_secret 64)}"
-V_SUPERADMIN_PASSWORD="${SUPERADMIN_PASSWORD:-$(gen_secret 24)}"
-V_POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(gen_secret 32)}"
-V_KC_DB_PASSWORD="${KC_DB_PASSWORD:-${V_POSTGRES_PASSWORD}}"
-V_MINIO_ROOT_PASSWORD="${MINIO_ROOT_PASSWORD:-$(gen_secret 32)}"
-V_MINIO_SECRET_KEY="${MINIO_SECRET_KEY:-${V_MINIO_ROOT_PASSWORD}}"
-V_KEYCLOAK_PASSWORD="${KEYCLOAK_PASSWORD:-$(gen_secret 24)}"
-V_RESEND_API_KEY="${RESEND_API_KEY:-}"
-V_BREVO_API_KEY="${BREVO_API_KEY:-}"
-V_SENDGRID_API_KEY="${SENDGRID_API_KEY:-}"
-V_ELEVENLABS_API_KEY="${ELEVENLABS_API_KEY:-}"
-V_EMAIL_HOST_PASSWORD="${EMAIL_HOST_PASSWORD:-}"
+
+read_vault_kv_field() {
+  local kv_path="$1"
+  local field="$2"
+  local raw_json
+  raw_json="$(docker exec -e VAULT_ADDR="http://127.0.0.1:8200" -e VAULT_TOKEN="${ROOT_TOKEN}" worklex_vault \
+    vault kv get -format=json "${kv_path}" 2>/dev/null || true)"
+  if [ -z "${raw_json}" ]; then
+    return 0
+  fi
+  printf '%s' "${raw_json}" | "${PYTHON_BIN}" -c "import sys, json; d=json.load(sys.stdin).get('data',{}).get('data',{}); v=d.get(sys.argv[1],''); print('' if v is None else str(v))" "${field}" 2>/dev/null || true
+}
+
+resolve_secret() {
+  local env_val="$1"
+  local kv_path="$2"
+  local field="$3"
+  local gen_len="${4:-0}"
+  if [ -n "${env_val}" ]; then
+    printf '%s' "${env_val}"
+    return 0
+  fi
+  local existing
+  existing="$(read_vault_kv_field "${kv_path}" "${field}")"
+  if [ -n "${existing}" ]; then
+    printf '%s' "${existing}"
+    return 0
+  fi
+  if [ "${gen_len}" -gt 0 ]; then
+    gen_secret "${gen_len}"
+  fi
+}
+
+V_DJANGO_SECRET_KEY="$(resolve_secret "${DJANGO_SECRET_KEY:-}" "secret/worklex/app" "DJANGO_SECRET_KEY" 64)"
+V_JWT_SECRET_KEY="$(resolve_secret "${JWT_SECRET_KEY:-}" "secret/worklex/app" "JWT_SECRET_KEY" 64)"
+V_SUPERADMIN_PASSWORD="$(resolve_secret "${SUPERADMIN_PASSWORD:-}" "secret/worklex/app" "SUPERADMIN_PASSWORD" 24)"
+V_POSTGRES_PASSWORD="$(resolve_secret "${POSTGRES_PASSWORD:-}" "secret/worklex/db" "POSTGRES_PASSWORD" 32)"
+V_KC_DB_PASSWORD="$(resolve_secret "${KC_DB_PASSWORD:-}" "secret/worklex/db" "KC_DB_PASSWORD" 0)"
+V_KC_DB_PASSWORD="${V_KC_DB_PASSWORD:-${V_POSTGRES_PASSWORD}}"
+V_MINIO_ROOT_PASSWORD="$(resolve_secret "${MINIO_ROOT_PASSWORD:-}" "secret/worklex/minio" "MINIO_ROOT_PASSWORD" 32)"
+V_MINIO_SECRET_KEY="$(resolve_secret "${MINIO_SECRET_KEY:-}" "secret/worklex/minio" "MINIO_SECRET_KEY" 0)"
+V_MINIO_SECRET_KEY="${V_MINIO_SECRET_KEY:-${V_MINIO_ROOT_PASSWORD}}"
+V_KEYCLOAK_PASSWORD="$(resolve_secret "${KEYCLOAK_PASSWORD:-}" "secret/worklex/auth" "KEYCLOAK_PASSWORD" 24)"
+
+V_RESEND_API_KEY="$(resolve_secret "${RESEND_API_KEY:-}" "secret/worklex/integrations" "RESEND_API_KEY" 0)"
+V_BREVO_API_KEY="$(resolve_secret "${BREVO_API_KEY:-}" "secret/worklex/integrations" "BREVO_API_KEY" 0)"
+V_SENDGRID_API_KEY="$(resolve_secret "${SENDGRID_API_KEY:-}" "secret/worklex/integrations" "SENDGRID_API_KEY" 0)"
+V_ELEVENLABS_API_KEY="$(resolve_secret "${ELEVENLABS_API_KEY:-}" "secret/worklex/integrations" "ELEVENLABS_API_KEY" 0)"
+V_EMAIL_HOST_PASSWORD="$(resolve_secret "${EMAIL_HOST_PASSWORD:-${SMTP_PASSWORD:-}}" "secret/worklex/integrations" "EMAIL_HOST_PASSWORD" 0)"
+V_EMAIL_HOST="$(resolve_secret "${EMAIL_HOST:-}" "secret/worklex/integrations" "EMAIL_HOST" 0)"
+V_EMAIL_PORT="$(resolve_secret "${EMAIL_PORT:-}" "secret/worklex/integrations" "EMAIL_PORT" 0)"
+V_EMAIL_HOST_USER="$(resolve_secret "${EMAIL_HOST_USER:-}" "secret/worklex/integrations" "EMAIL_HOST_USER" 0)"
+V_EMAIL_USE_TLS="$(resolve_secret "${EMAIL_USE_TLS:-}" "secret/worklex/integrations" "EMAIL_USE_TLS" 0)"
+V_EMAIL_USE_SSL="$(resolve_secret "${EMAIL_USE_SSL:-}" "secret/worklex/integrations" "EMAIL_USE_SSL" 0)"
 
 docker exec -e VAULT_ADDR="http://127.0.0.1:8200" -e VAULT_TOKEN="${ROOT_TOKEN}" worklex_vault \
   vault kv put secret/worklex/app \
@@ -227,12 +297,22 @@ docker exec -e VAULT_ADDR="http://127.0.0.1:8200" -e VAULT_TOKEN="${ROOT_TOKEN}"
     BREVO_API_KEY="${V_BREVO_API_KEY}" \
     SENDGRID_API_KEY="${V_SENDGRID_API_KEY}" \
     ELEVENLABS_API_KEY="${V_ELEVENLABS_API_KEY}" \
-    EMAIL_HOST_PASSWORD="${V_EMAIL_HOST_PASSWORD}" >/dev/null
+    EMAIL_HOST_PASSWORD="${V_EMAIL_HOST_PASSWORD}" \
+    EMAIL_HOST="${V_EMAIL_HOST}" \
+    EMAIL_PORT="${V_EMAIL_PORT}" \
+    EMAIL_HOST_USER="${V_EMAIL_HOST_USER}" \
+    EMAIL_USE_TLS="${V_EMAIL_USE_TLS}" \
+    EMAIL_USE_SSL="${V_EMAIL_USE_SSL}" >/dev/null
+
+_flag() { [ -n "$1" ] && printf 'CONFIGURADO' || printf 'VACIO'; }
+echo "  -> Estado credenciales de correo en Vault (sin exponer valores):"
+echo "     - EMAIL_HOST_PASSWORD: $(_flag "${V_EMAIL_HOST_PASSWORD}") | BREVO_API_KEY: $(_flag "${V_BREVO_API_KEY}") | RESEND_API_KEY: $(_flag "${V_RESEND_API_KEY}") | SENDGRID_API_KEY: $(_flag "${V_SENDGRID_API_KEY}")"
 
 unset ROOT_TOKEN V_DJANGO_SECRET_KEY V_JWT_SECRET_KEY V_SUPERADMIN_PASSWORD \
       V_POSTGRES_PASSWORD V_KC_DB_PASSWORD V_MINIO_ROOT_PASSWORD \
       V_MINIO_SECRET_KEY V_KEYCLOAK_PASSWORD V_RESEND_API_KEY \
-      V_BREVO_API_KEY V_SENDGRID_API_KEY V_ELEVENLABS_API_KEY V_EMAIL_HOST_PASSWORD
+      V_BREVO_API_KEY V_SENDGRID_API_KEY V_ELEVENLABS_API_KEY V_EMAIL_HOST_PASSWORD \
+      V_EMAIL_HOST V_EMAIL_PORT V_EMAIL_HOST_USER V_EMAIL_USE_TLS V_EMAIL_USE_SSL
 
 echo "  -> Secretos escritos en Vault KV v2:"
 echo "     - secret/worklex/app (DJANGO_SECRET_KEY, JWT_SECRET_KEY, SUPERADMIN_PASSWORD)"
@@ -243,15 +323,23 @@ echo "     - secret/worklex/integrations (RESEND_API_KEY, BREVO_API_KEY, SENDGRI
 
 # 6. Iniciar Vault Agent y verificar renderizado en RAM
 echo "[5/6] Iniciando Vault Agent (worklex_vault_agent)..."
-docker compose "${COMPOSE_FILES[@]}" up -d vault_agent
+docker compose "${COMPOSE_FILES[@]}" up -d --force-recreate vault_agent
 
-for i in $(seq 1 20); do
+SECRETS_READY=false
+for i in $(seq 1 30); do
   if docker exec worklex_vault_agent sh -c '[ -s /run/secrets/db/postgres_password ] && [ -s /run/secrets/minio/minio_root_password ] && [ -s /run/secrets/backend/backend.env ]'; then
-    echo "  -> Secretos renderizados en volúmenes tmpfs (RAM) correctamente."
+    echo "  -> Secretos renderizados en volúmenes tmpfs (RAM) correctamente (/run/secrets/backend/backend.env listo)."
+    SECRETS_READY=true
     break
   fi
   sleep 2
 done
+
+if [ "${SECRETS_READY}" != "true" ]; then
+  echo "[ERROR] Vault Agent no renderizó /run/secrets/backend/backend.env tras 60s." >&2
+  docker logs --tail 40 worklex_vault_agent >&2 || true
+  exit 1
+fi
 
 if [ "${RUN_UP}" = "true" ]; then
   echo "[6/6] Reconstruyendo y levantando todos los servicios con Docker Compose..."

@@ -128,8 +128,8 @@ function WritingCard({
           disabled={submitting || wordCount === 0}
           className="px-4 py-2 rounded-xl bg-[#39A900] hover:bg-[#2e8600] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
         >
-          <Sparkles className="w-4 h-4" />
-          {submitting ? 'Analizando redacción...' : 'Evaluar escritura guiada'}
+          <CheckCircle2 className="w-4 h-4" />
+          {submitting ? 'Revisando redacción...' : 'Evaluar escritura guiada'}
         </button>
         <button
           type="button"

@@ -265,7 +265,7 @@ export function DocumentPreviewModal({ doc, onClose }: DocumentPreviewProps) {
                 <div className="space-y-4">
                     <div className="flex items-center gap-2 text-sena-green text-sm">
                     <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.8} />
-                    <span className="font-medium">Analizando con IA...</span>
+                    <span className="font-medium">Revisando documento...</span>
                     </div>
                     {[80, 100, 60, 90, 70].map((w, i) => (
                         <div key={i} className={`h-3 bg-muted rounded-full animate-pulse`} style={{ width: `${w}%` }} />

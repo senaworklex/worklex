@@ -1,11 +1,7 @@
+import { API_BASE } from './api';
 import { getValidAccessToken } from '../utils/sessionManager';
 
-const API_BASE = (() => {
-  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-  return configured || '/api';
-})();
-
-export type PracticeProgramId = 'adso' | 'mecanica';
+export type PracticeProgramId = 'adso' | 'mecanica' | 'multimedia';
 export type PracticeLevelId = 'basic' | 'intermediate' | 'advanced';
 export type GrammarSubtype = 'sentence_building' | 'matching' | 'error_identification';
 

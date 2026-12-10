@@ -43,6 +43,21 @@ export default defineConfig(({ mode }) => {
     ),
   );
 
+  const hmrEnabled =
+    (process.env.VITE_HMR_ENABLED || env.VITE_HMR_ENABLED || 'true').trim().toLowerCase() !== 'false';
+  const port = Number(process.env.VITE_PORT || env.VITE_PORT || 5173);
+
+  const apiProxy = {
+    '/api': {
+      target: backendTarget,
+      changeOrigin: false,
+      secure: false,
+      headers: {
+        Host: 'localhost:8000',
+      },
+    },
+  };
+
   return {
     envPrefix: 'VITE_',
     plugins: [react()],
@@ -75,31 +90,31 @@ export default defineConfig(({ mode }) => {
         'motion/react',
       ],
     },
-    server: {
+    preview: {
       host: true,
-      port: Number(process.env.VITE_PORT || env.VITE_PORT || 5173),
+      port,
       strictPort: true,
       allowedHosts,
-      hmr: {
-        host: hmrHost,
-        clientPort: hmrClientPort,
-        protocol: hmrProtocol,
-      },
+      proxy: apiProxy,
+    },
+    server: {
+      host: true,
+      port,
+      strictPort: true,
+      allowedHosts,
+      hmr: hmrEnabled
+        ? {
+            host: hmrHost,
+            clientPort: hmrClientPort,
+            protocol: hmrProtocol,
+          }
+        : false,
       watch: {
         usePolling: true,
         interval: 1000,
         ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**'],
       },
-      proxy: {
-        '/api': {
-          target: backendTarget,
-          changeOrigin: false,
-          secure: false,
-          headers: {
-            Host: 'localhost:8000',
-          },
-        },
-      },
+      proxy: apiProxy,
     },
   };
 });

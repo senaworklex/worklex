@@ -54,6 +54,20 @@ def _read_trimmed_file(path_str: Optional[str]) -> str:
         return ""
 
 
+_EMPTY_PLACEHOLDERS = {"", "<no value>", "<nil>", "null", "none"}
+
+
+def _clean_secret_value(raw: Optional[str]) -> str:
+    if raw is None:
+        return ""
+    val = str(raw).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+        val = val[1:-1].strip()
+    if val.lower() in _EMPTY_PLACEHOLDERS:
+        return ""
+    return val
+
+
 def _parse_kv_env_file(path_str: str) -> Dict[str, str]:
     parsed: Dict[str, str] = {}
     p = Path(path_str)
@@ -66,11 +80,9 @@ def _parse_kv_env_file(path_str: str) -> Dict[str, str]:
                 continue
             key, val = line.split("=", 1)
             key = key.strip()
-            val = val.strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
-            if key:
-                parsed[key] = val
+            cleaned = _clean_secret_value(val)
+            if key and cleaned:
+                parsed[key] = cleaned
     except OSError as exc:
         logger.warning("[VaultSecrets] No se pudo leer el archivo de secretos en RAM: %s", exc)
     return parsed
@@ -145,8 +157,9 @@ def _load_from_vault_api() -> Dict[str, str]:
             kv = body.get("data", {}).get("data", {})
             if isinstance(kv, dict):
                 for k, v in kv.items():
-                    if v is not None:
-                        collected[str(k)] = str(v)
+                    cleaned = _clean_secret_value(None if v is None else str(v))
+                    if cleaned:
+                        collected[str(k)] = cleaned
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 logger.warning("[VaultSecrets] HTTP %s leyendo ruta '%s/%s' en Vault.", exc.code, prefix, subpath)
@@ -198,10 +211,11 @@ def load_vault_secrets(force_reload: bool = False) -> Dict[str, str]:
         if loaded.get("MINIO_SECRET_KEY") and not loaded.get("MINIO_ROOT_PASSWORD"):
             loaded["MINIO_ROOT_PASSWORD"] = loaded["MINIO_SECRET_KEY"]
 
-        # Exportar al entorno del proceso para compatibilidad con librerías/comandos
+        # Exportar al entorno del proceso solo valores reales (nunca sobrescribir con vacíos)
         for key, value in loaded.items():
-            if value != "":
-                os.environ[key] = value
+            cleaned = _clean_secret_value(value)
+            if cleaned:
+                os.environ[key] = cleaned
 
         _SECRET_SOURCE = "+".join(sources) if sources else "vault-unavailable"
 
@@ -248,12 +262,12 @@ def get_secret(
     load_vault_secrets()
 
     for candidate in (key, *fallback_keys):
-        val = _LOADED_SECRETS.get(candidate)
-        if val is not None and str(val).strip() != "":
-            return str(val).strip()
-        env_val = os.environ.get(candidate)
-        if env_val is not None and str(env_val).strip() != "":
-            return str(env_val).strip()
+        val = _clean_secret_value(_LOADED_SECRETS.get(candidate))
+        if val:
+            return val
+        env_val = _clean_secret_value(os.environ.get(candidate))
+        if env_val:
+            return env_val
 
     debug_mode = _is_truthy(os.environ.get("DEBUG"), default=False)
     vault_enabled = _is_truthy(os.environ.get("VAULT_ENABLED"), default=True)

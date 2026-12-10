@@ -414,40 +414,14 @@ export function TeacherDictionariesPage() {
 
   const programLabel = selectedProgram && selectedProgram !== "all" ? selectedProgram : (teacherProgram || "tu programa de formación");
 
-  // Fallback nativo Web Speech API silencioso sin toasts de error 404
-  const speakFallback = (text: string, docId: string) => {
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = "en-US";
-      utterance.rate = 0.88;
-      setPlayingAudioId(docId);
-      utterance.onend = () => {
-        setPlayingAudioId(null);
-        setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
-      };
-      utterance.onerror = () => {
-        setPlayingAudioId(null);
-        setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
-      };
-      window.speechSynthesis.speak(utterance);
-    } else {
-      setPlayingAudioId(null);
-      setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
-    }
-  };
-
-  // Manejo de reproducción de audio con control de pausa y fallback nativo Web Speech API
-  const handlePlayAudio = (docId: string, rawAudioUrl?: string, wordText?: string) => {
-    const textToSpeak = wordText || docId;
+  // Reproducción exclusiva de audios reales de MinIO (sin voz robótica)
+  const handlePlayAudio = async (docId: string, rawAudioUrl?: string, wordText?: string) => {
+    const label = wordText || docId;
 
     // 1. Si vuelve a presionar el mismo término, pausar inmediatamente
     if (playingAudioId === docId) {
       if (audioPlayerRef.current && !audioPlayerRef.current.paused) {
         audioPlayerRef.current.pause();
-      }
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
       }
       setPlayingAudioId(null);
       return;
@@ -458,35 +432,38 @@ export function TeacherDictionariesPage() {
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
     }
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
 
-    // 3. Si no tiene url de audio, usar fallback de inmediato
-    if (!rawAudioUrl) {
-      speakFallback(textToSpeak, docId);
+    // 3. Verificar existencia real en MinIO
+    const candidate = rawAudioUrl || `${label.toLowerCase().replace(/\s+/g, "_")}.mp3`;
+    const resolved = resolveMediaUrl(candidate, "dictionary-audios");
+    setAudioLoadingMap((prev) => ({ ...prev, [docId]: true }));
+
+    if (!resolved || !(await api.hasRealMinioAudio(resolved))) {
+      setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
+      setPlayingAudioId(null);
+      toast.info(`"${label}" aún no tiene audio cargado en el diccionario.`);
       return;
     }
 
-    const resolved = resolveMediaUrl(rawAudioUrl);
-    setAudioLoadingMap((prev) => ({ ...prev, [docId]: true }));
     setActiveAudioUrl(resolved);
     setPlayingAudioId(docId);
 
     const audio = new Audio(resolved);
-    audio.loop = false; // Sin bucles infinitos
+    audio.loop = false;
     audioPlayerRef.current = audio;
 
     audio.oncanplay = () => {
       setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
       audio.play().catch(() => {
-        speakFallback(textToSpeak, docId);
+        setPlayingAudioId(null);
+        toast.info(`No se pudo reproducir el audio de "${label}".`);
       });
     };
 
     audio.onerror = () => {
-      // Fallback automático silencioso con SpeechSynthesis sin spam de toasts de error
-      speakFallback(textToSpeak, docId);
+      setPlayingAudioId(null);
+      setAudioLoadingMap((prev) => ({ ...prev, [docId]: false }));
+      toast.info(`No se pudo cargar el audio de "${label}".`);
     };
 
     audio.onended = () => {
@@ -727,13 +704,13 @@ export function TeacherDictionariesPage() {
           </div>
         </motion.div>
 
-        {/* Cuadrícula de Contadores Reales de Recursos (Palabras, Imágenes, Audios, Videos) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
+        {/* Cuadrícula de Contadores de Recursos (Palabras, Imágenes y Audios) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 mb-6">
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Palabras</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalWordsCount}</p>
-              <p className="text-[10px] text-slate-400">Términos en BD</p>
+              <p className="text-[10px] text-slate-400">Términos disponibles</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <BookOpen className="w-5 h-5" strokeWidth={1.8} />
@@ -744,7 +721,7 @@ export function TeacherDictionariesPage() {
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Imágenes</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalImagesCount}</p>
-              <p className="text-[10px] text-slate-400">Ilustraciones 16:9</p>
+              <p className="text-[10px] text-slate-400">Imágenes técnicas</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/50 flex items-center justify-center text-teal-600 dark:text-teal-400">
               <ImageIcon className="w-5 h-5" strokeWidth={1.8} />
@@ -755,21 +732,10 @@ export function TeacherDictionariesPage() {
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Audios</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalAudiosCount}</p>
-              <p className="text-[10px] text-slate-400">Pronunciación Nativa</p>
+              <p className="text-[10px] text-slate-400">Audios del diccionario</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 flex items-center justify-center text-sky-600 dark:text-sky-400">
               <Volume2 className="w-5 h-5" strokeWidth={1.8} />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-            <div>
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Videos</p>
-              <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalVideosCount}</p>
-              <p className="text-[10px] text-slate-400">Streaming Formativo</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-              <Video className="w-5 h-5" strokeWidth={1.8} />
             </div>
           </div>
         </div>
@@ -908,7 +874,7 @@ export function TeacherDictionariesPage() {
                   <div className="relative w-full h-36 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100/80 dark:border-slate-700/80 mb-4 overflow-hidden flex items-center justify-center">
                     {doc.imageUrl && !imageErrors[doc.id] ? (
                       <img
-                        src={resolveMediaUrl(doc.imageUrl)}
+                        src={api.resolveOptimizedImageUrl(doc.imageUrl, 480)}
                         alt={doc.name || doc.wordId || "Ilustración técnica"}
                         loading="lazy"
                         decoding="async"

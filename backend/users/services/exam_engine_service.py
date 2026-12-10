@@ -5,11 +5,13 @@ from typing import List, Dict, Optional, Any
 from django.db.models import Q
 from users.Models.modelsSENA import DigitalDictionary, Subject
 from users.dictionary_programs import program_q, canonical_program_key, extract_ficha_code, clean_program_name, PROGRAM_NAMES, PROGRAM_ADSO, PROGRAM_MECANICA, PROGRAM_MULTIMEDIA
+from users.services.storage_service import StorageService
 
 logger = logging.getLogger(__name__)
 
 CEFR_LEVELS = ['A1', 'A2', 'B1', 'B2']
-COMPETENCIES = ['Reading', 'Listening', 'Writing', 'Speaking']
+COMPETENCIES = ['Listening', 'Speaking', 'Writing', 'Reading', 'Grammar']
+SPEAKING_PASS_THRESHOLD = 70
 
 LEVEL_PASS_THRESHOLDS = {
     'A1': 60,
@@ -37,10 +39,61 @@ def get_difficulty_tier(difficulty: int) -> str:
 
 PROGRAM_WRITING_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
     'ADSO': [
-        # Tipo A - Sintaxis (Sentence Ordering)
+        # Nivel A1 (calibrado para principiantes en desarrollo de software)
+        {
+            'type_category': 'Tipo A - Sintaxis (A1)',
+            'level': 'A1',
+            'question': "Order the words to make a clear basic sentence:",
+            'prompt': "saves / the / file / user / the",
+            'options': [
+                "The user saves the file.",
+                "Saves the file user the.",
+                "The file user saves the.",
+                "User the saves file the."
+            ],
+            'correct_answer': "The user saves the file.",
+            'difficulty': 1,
+            'word': 'File',
+        },
+        {
+            'type_category': 'Tipo B - Vocabulario en Contexto (A1)',
+            'level': 'A1',
+            'question': "Choose the best word to complete this basic sentence:",
+            'prompt': "Please enter your email and _____ to log in to the application.",
+            'options': ["password", "hammer", "screen", "loop"],
+            'correct_answer': "password",
+            'difficulty': 1,
+            'word': 'Login',
+        },
+        {
+            'type_category': 'Tipo B - Gramática Básica (A1)',
+            'level': 'A1',
+            'question': "Complete the sentence with the correct verb form:",
+            'prompt': "The developer _____ clean code every day.",
+            'options': ["writes", "write", "writing", "written"],
+            'correct_answer': "writes",
+            'difficulty': 2,
+            'word': 'Code',
+        },
+        # Tipo A - Sintaxis (A2 calibrado — claro y progresivo)
+        {
+            'type_category': 'Tipo A - Sintaxis (A2)',
+            'level': 'A2',
+            'question': "Order the sentence components into a grammatically correct structure:",
+            'prompt': "the / fixes / developer / bug / a / today",
+            'options': [
+                "The developer fixes a bug today.",
+                "Fixes the bug developer a today.",
+                "Today a bug fixes developer the.",
+                "The bug developer today fixes a."
+            ],
+            'correct_answer': "The developer fixes a bug today.",
+            'difficulty': 3,
+            'word': 'Bug',
+        },
         {
             'type_category': 'Tipo A - Sintaxis',
-            'level': 'A2',
+            'level': 'B1',
             'question': "Order the sentence components into a grammatically correct structure:",
             'prompt': "the / validates / middleware / token / authentication / before / request / the",
             'options': [
@@ -50,7 +103,7 @@ PROGRAM_WRITING_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
                 "The token middleware before the request authentication validates."
             ],
             'correct_answer': "The middleware validates the authentication token before the request.",
-            'difficulty': 4,
+            'difficulty': 5,
             'word': 'Middleware',
         },
         {
@@ -137,6 +190,32 @@ PROGRAM_WRITING_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
     'MECANICA': [
+        # Nivel A1 (calibrado para principiantes en mecánica/taller)
+        {
+            'type_category': 'Tipo A - Sintaxis (A1)',
+            'level': 'A1',
+            'question': "Order the words to make a clear workshop safety sentence:",
+            'prompt': "wear / goggles / always / safety",
+            'options': [
+                "Always wear safety goggles.",
+                "Goggles safety always wear.",
+                "Wear always goggles safety.",
+                "Safety always goggles wear."
+            ],
+            'correct_answer': "Always wear safety goggles.",
+            'difficulty': 1,
+            'word': 'Safety Goggles',
+        },
+        {
+            'type_category': 'Tipo B - Vocabulario en Contexto (A1)',
+            'level': 'A1',
+            'question': "Choose the right tool to complete the sentence:",
+            'prompt': "The technician uses a _____ to tighten the bolt.",
+            'options': ["wrench", "browser", "subtitle", "keyboard"],
+            'correct_answer': "wrench",
+            'difficulty': 2,
+            'word': 'Wrench',
+        },
         # Tipo A - Sintaxis (Sentence Ordering)
         {
             'type_category': 'Tipo A - Sintaxis',
@@ -237,6 +316,32 @@ PROGRAM_WRITING_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
         },
     ],
     'MULTIMEDIA': [
+        # Nivel A1 (calibrado para principiantes en producción multimedia)
+        {
+            'type_category': 'Tipo A - Sintaxis (A1)',
+            'level': 'A1',
+            'question': "Order the words to make a clear multimedia sentence:",
+            'prompt': "edits / designer / the / image / the",
+            'options': [
+                "The designer edits the image.",
+                "Edits the image designer the.",
+                "Image the designer edits the.",
+                "Designer the edits image the."
+            ],
+            'correct_answer': "The designer edits the image.",
+            'difficulty': 1,
+            'word': 'Image',
+        },
+        {
+            'type_category': 'Tipo B - Vocabulario en Contexto (A1)',
+            'level': 'A1',
+            'question': "Choose the best word to complete the sentence:",
+            'prompt': "The editor adds text _____ at the bottom of the video.",
+            'options': ["subtitles", "pistons", "bearings", "bolts"],
+            'correct_answer': "subtitles",
+            'difficulty': 2,
+            'word': 'Subtitle',
+        },
         # Tipo A - Sintaxis (Sentence Ordering)
         {
             'type_category': 'Tipo A - Sintaxis',
@@ -338,6 +443,313 @@ PROGRAM_WRITING_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
     ]
 }
 
+# ============================================================================
+# BANCOS DE WRITING GUIADO CON APOYO VISUAL Y RÚBRICA POR PROGRAMA Y NIVEL CEFR
+# ============================================================================
+
+PROGRAM_GUIDED_WRITING_PROMPTS: Dict[str, List[Dict[str, Any]]] = {
+    'ADSO': [
+        {
+            'level': 'A1',
+            'word': 'Database',
+            'question': 'Write a short sentence describing how an application uses a database.',
+            'prompt': 'Usa al menos 8 palabras en inglés e incluye términos como "database", "data" o "user". Ejemplo guía: "The application stores user data in a database."',
+            'difficulty': 2,
+            'rubric': {
+                'minWords': 8,
+                'keywords': ['database', 'data', 'user', 'table', 'store', 'stores', 'save', 'saves', 'application', 'app', 'system'],
+                'expectedStructures': ['present_simple'],
+            },
+        },
+        {
+            'level': 'A2',
+            'word': 'API',
+            'question': 'Write 1–2 sentences explaining why developers test an API or fix a bug before deployment.',
+            'prompt': 'Usa al menos 12 palabras en inglés. Incluye palabras clave como "API", "test", "bug", "code" o "must/should".',
+            'difficulty': 4,
+            'rubric': {
+                'minWords': 12,
+                'keywords': ['api', 'test', 'tests', 'bug', 'code', 'developer', 'developers', 'must', 'should', 'server', 'request', 'deploy'],
+                'expectedStructures': ['modal_or_present'],
+            },
+        },
+        {
+            'level': 'B1',
+            'word': 'Middleware',
+            'question': 'Describe how backend security or automated testing protects a software application in production.',
+            'prompt': 'Redacta al menos 18 palabras en inglés usando voz pasiva o conectores técnicos ("is tested", "are stored", "because", "before").',
+            'difficulty': 6,
+            'rubric': {
+                'minWords': 18,
+                'keywords': ['security', 'middleware', 'token', 'authentication', 'backend', 'tests', 'deployed', 'stored', 'protected', 'server', 'users', 'because', 'before'],
+                'expectedStructures': ['passive_or_connector'],
+            },
+        },
+        {
+            'level': 'B2',
+            'word': 'Deployment',
+            'question': 'Write a brief incident response note explaining what you would do if a production server failed.',
+            'prompt': 'Escribe al menos 24 palabras en inglés usando Second Conditional ("If ... failed, I would ...") y vocabulario técnico (logs, backup, database, users, recovery).',
+            'difficulty': 8,
+            'rubric': {
+                'minWords': 24,
+                'keywords': ['if', 'would', 'server', 'logs', 'backup', 'database', 'production', 'incident', 'users', 'restore', 'monitor', 'recovery', 'deployment'],
+                'expectedStructures': ['second_conditional'],
+            },
+        },
+    ],
+    'MECANICA': [
+        {
+            'level': 'A1',
+            'word': 'Caliper',
+            'question': 'Write a short workshop sentence about safety or measuring a part with a caliper.',
+            'prompt': 'Usa al menos 8 palabras en inglés e incluye términos como "caliper", "safety", "check", "tool" o "wear".',
+            'difficulty': 2,
+            'rubric': {
+                'minWords': 8,
+                'keywords': ['caliper', 'measure', 'measures', 'safety', 'goggles', 'wear', 'tool', 'wrench', 'check', 'workshop', 'part', 'bolt'],
+                'expectedStructures': ['present_simple'],
+            },
+        },
+        {
+            'level': 'A2',
+            'word': 'Torque',
+            'question': 'Write 1–2 sentences explaining why technicians check engine oil or tighten bolts with a torque wrench.',
+            'prompt': 'Usa al menos 12 palabras en inglés. Incluye vocabulario técnico como "torque", "wrench", "oil", "engine", "must" o "daily".',
+            'difficulty': 4,
+            'rubric': {
+                'minWords': 12,
+                'keywords': ['torque', 'wrench', 'bolts', 'tighten', 'oil', 'engine', 'technician', 'must', 'should', 'daily', 'safety', 'check'],
+                'expectedStructures': ['modal_or_present'],
+            },
+        },
+        {
+            'level': 'B1',
+            'word': 'Bearing',
+            'question': 'Explain how preventive maintenance or lubrication protects bearings and hydraulic brakes.',
+            'prompt': 'Redacta al menos 18 palabras en inglés usando voz pasiva o comparativos ("are inspected", "better than", "prevents overheating").',
+            'difficulty': 6,
+            'rubric': {
+                'minWords': 18,
+                'keywords': ['bearing', 'bearings', 'lubrication', 'maintenance', 'hydraulic', 'brake', 'inspected', 'replaced', 'friction', 'overheating', 'than', 'better'],
+                'expectedStructures': ['passive_or_connector'],
+            },
+        },
+        {
+            'level': 'B2',
+            'word': 'Piston',
+            'question': 'Write a brief diagnostic analysis explaining what would happen if an engine overheated or a timing belt failed.',
+            'prompt': 'Escribe al menos 24 palabras en inglés usando Second Conditional ("If ... overheated/failed, ... would ...") y términos técnicos (piston, coolant, valves, downtime, inspect).',
+            'difficulty': 8,
+            'rubric': {
+                'minWords': 24,
+                'keywords': ['if', 'would', 'piston', 'engine', 'overheated', 'coolant', 'timing', 'belt', 'valves', 'damage', 'inspect', 'downtime', 'maintenance'],
+                'expectedStructures': ['second_conditional'],
+            },
+        },
+    ],
+    'MULTIMEDIA': [
+        {
+            'level': 'A1',
+            'word': 'Layer',
+            'question': 'Write a short sentence describing how a designer uses layers or images in a project.',
+            'prompt': 'Usa al menos 8 palabras en inglés e incluye términos como "layer", "image", "design", "color" o "edit".',
+            'difficulty': 2,
+            'rubric': {
+                'minWords': 8,
+                'keywords': ['layer', 'layers', 'image', 'designer', 'edit', 'edits', 'color', 'project', 'vector', 'video', 'graphic'],
+                'expectedStructures': ['present_simple'],
+            },
+        },
+        {
+            'level': 'A2',
+            'word': 'Timeline',
+            'question': 'Write 1–2 sentences explaining how you organize audio and video clips on a timeline.',
+            'prompt': 'Usa al menos 12 palabras en inglés con palabras clave como "timeline", "audio", "video", "subtitle", "must" o "before".',
+            'difficulty': 4,
+            'rubric': {
+                'minWords': 12,
+                'keywords': ['timeline', 'audio', 'video', 'clips', 'subtitle', 'subtitles', 'sync', 'synchronize', 'must', 'should', 'before', 'export'],
+                'expectedStructures': ['modal_or_present'],
+            },
+        },
+        {
+            'level': 'B1',
+            'word': 'Vector',
+            'question': 'Compare vector graphics and raster images, explaining when each format is used in multimedia.',
+            'prompt': 'Redacta al menos 18 palabras en inglés usando comparativos o voz pasiva ("sharper than", "is rendered", "are exported", "resolution").',
+            'difficulty': 6,
+            'rubric': {
+                'minWords': 18,
+                'keywords': ['vector', 'raster', 'resolution', 'graphics', 'image', 'than', 'better', 'sharper', 'rendered', 'exported', 'logos', 'pixels'],
+                'expectedStructures': ['passive_or_connector'],
+            },
+        },
+        {
+            'level': 'B2',
+            'word': 'Keyframe',
+            'question': 'Explain what would happen to an animation or 4K video delivery if audio tracks were out of sync.',
+            'prompt': 'Escribe al menos 24 palabras en inglés usando Second Conditional ("If ... were, ... would ...") y vocabulario técnico (keyframe, timeline, rendering, audience, export).',
+            'difficulty': 8,
+            'rubric': {
+                'minWords': 24,
+                'keywords': ['if', 'would', 'keyframe', 'keyframes', 'timeline', 'audio', 'sync', 'render', 'rendering', 'export', 'video', 'resolution', 'quality'],
+                'expectedStructures': ['second_conditional'],
+            },
+        },
+    ],
+}
+
+
+# ============================================================================
+# BANCO DE DINÁMICA INTERACTIVA TIPO DUOLINGO (ORDENAR / FORMAR LA FRASE)
+# Aislado por programa (ADSO, MECANICA, MULTIMEDIA) y nivel CEFR (A1-B2)
+# ============================================================================
+
+PROGRAM_SENTENCE_ORDER_EXERCISES: Dict[str, List[Dict[str, Any]]] = {
+    'ADSO': [
+        {
+            'level': 'A1',
+            'word': 'Database',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['data.', 'stores', 'user', 'database', 'The'],
+            'correct_sentence': 'The database stores user data.',
+            'explanation': 'Estructura básica en presente simple: Sujeto (The database) + verbo en 3.ª persona (stores) + objeto (user data).',
+            'difficulty': 1,
+        },
+        {
+            'level': 'A1',
+            'word': 'Variable',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['value.', 'holds', 'numeric', 'a', 'variable', 'The'],
+            'correct_sentence': 'The variable holds a numeric value.',
+            'explanation': 'El adjetivo ("numeric") va antes del sustantivo ("value") en inglés.',
+            'difficulty': 2,
+        },
+        {
+            'level': 'A2',
+            'word': 'Server',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['logs.', 'monitors', 'regularly', 'The', 'administrator', 'server', 'system', 'the'],
+            'correct_sentence': 'The system administrator regularly monitors the server logs.',
+            'explanation': 'El adverbio de frecuencia ("regularly") precede al verbo principal ("monitors").',
+            'difficulty': 3,
+        },
+        {
+            'level': 'A2',
+            'word': 'Testing',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['before', 'unit', 'Engineers', 'deployment.', 'run', 'must', 'tests'],
+            'correct_sentence': 'Engineers must run unit tests before deployment.',
+            'explanation': 'Después del modal "must" el verbo va en forma base sin "to" ("must run").',
+            'difficulty': 4,
+        },
+        {
+            'level': 'B1',
+            'word': 'Deployment',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['is', 'after', 'code', 'The', 'deployed', 'review.', 'automatically', 'build'],
+            'correct_sentence': 'The build is automatically deployed after code review.',
+            'explanation': 'Voz pasiva en presente: Sujeto + is + adverbio + participio pasado ("is automatically deployed").',
+            'difficulty': 5,
+        },
+        {
+            'level': 'B2',
+            'word': 'API',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['would', 'gateway', 'failed,', 'timeout', 'If', 'requests', 'return', 'the', 'API', 'errors.'],
+            'correct_sentence': 'If the API gateway failed, requests would return timeout errors.',
+            'explanation': 'Second Conditional: "If + Past Simple (failed)" + "would + verbo base (return)".',
+            'difficulty': 8,
+        },
+    ],
+    'MECANICA': [
+        {
+            'level': 'A1',
+            'word': 'Wrench',
+            'question': 'Ordena las palabras para formar la instrucción de taller correcta:',
+            'tokens': ['goggles', 'always', 'workshop.', 'in', 'Wear', 'safety', 'the'],
+            'correct_sentence': 'Wear safety goggles always in the workshop.',
+            'explanation': 'Las instrucciones de seguridad inician con el verbo en imperativo ("Wear").',
+            'difficulty': 1,
+        },
+        {
+            'level': 'A1',
+            'word': 'Battery',
+            'question': 'Ordena las palabras para formar la instrucción de taller correcta:',
+            'tokens': ['cable', 'first.', 'the', 'negative', 'Disconnect', 'battery'],
+            'correct_sentence': 'Disconnect the battery negative cable first.',
+            'explanation': 'El imperativo técnico comienza directamente con el verbo base ("Disconnect").',
+            'difficulty': 2,
+        },
+        {
+            'level': 'A2',
+            'word': 'Torque',
+            'question': 'Ordena las palabras para formar la norma de mantenimiento correcta:',
+            'tokens': ['level', 'must', 'daily.', 'Technicians', 'the', 'oil', 'check'],
+            'correct_sentence': 'Technicians must check the oil level daily.',
+            'explanation': 'Modal de obligación "must" seguido del verbo base ("check") y expresión de frecuencia al final.',
+            'difficulty': 3,
+        },
+        {
+            'level': 'B1',
+            'word': 'Torque',
+            'question': 'Ordena las palabras para formar la frase técnica en voz pasiva:',
+            'tokens': ['with', 'are', 'a', 'wrench.', 'torque', 'tightened', 'bolts', 'The'],
+            'correct_sentence': 'The bolts are tightened with a torque wrench.',
+            'explanation': 'Voz pasiva con sujeto plural: "The bolts are tightened".',
+            'difficulty': 5,
+        },
+        {
+            'level': 'B2',
+            'word': 'Piston',
+            'question': 'Ordena las palabras para formar la hipótesis técnica de diagnóstico:',
+            'tokens': ['the', 'If', 'would', 'valves.', 'snapped,', 'belt', 'the', 'pistons', 'strike', 'timing'],
+            'correct_sentence': 'If the timing belt snapped, the pistons would strike the valves.',
+            'explanation': 'Second Conditional: condición en pasado ("snapped") y consecuencia con "would + verbo base" ("would strike").',
+            'difficulty': 8,
+        },
+    ],
+    'MULTIMEDIA': [
+        {
+            'level': 'A1',
+            'word': 'Layer',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['image.', 'edits', 'the', 'designer', 'The'],
+            'correct_sentence': 'The designer edits the image.',
+            'explanation': 'Presente simple: Sujeto ("The designer") + verbo en 3.ª persona ("edits") + objeto ("the image").',
+            'difficulty': 1,
+        },
+        {
+            'level': 'A2',
+            'word': 'Timeline',
+            'question': 'Ordena las palabras para formar la frase técnica correcta:',
+            'tokens': ['clips', 'the', 'organizes', 'editor', 'timeline.', 'The', 'on', 'video', 'the'],
+            'correct_sentence': 'The editor organizes the video clips on the timeline.',
+            'explanation': 'Sujeto + verbo en presente + complemento directo + complemento de lugar ("on the timeline").',
+            'difficulty': 3,
+        },
+        {
+            'level': 'B1',
+            'word': 'Vector',
+            'question': 'Ordena las palabras para formar la comparación técnica correcta:',
+            'tokens': ['for', 'are', 'logos.', 'graphics', 'sharper', 'Vector', 'printing'],
+            'correct_sentence': 'Vector graphics are sharper for printing logos.',
+            'explanation': 'Comparativo corto formado con "-er" ("sharper") seguido de "for + gerundio".',
+            'difficulty': 5,
+        },
+        {
+            'level': 'B2',
+            'word': 'Keyframe',
+            'question': 'Ordena las palabras para formar la oración condicional técnica:',
+            'tokens': ['would', 'export', 'If', 'sync,', 'the', 'audio', 'fail.', 'lost', 'timeline', 'the'],
+            'correct_sentence': 'If the timeline lost audio sync, the export would fail.',
+            'explanation': 'Second Conditional: "If ... lost" (Past Simple) + "would fail" (resultado hipotético).',
+            'difficulty': 8,
+        },
+    ],
+}
+
 
 class ExamEngineService:
     """
@@ -381,7 +793,9 @@ class ExamEngineService:
         Obtiene los términos activos filtrados por nivel CEFR y programa de formación aislado.
         """
         norm_prog = cls.normalize_program_key(program)
-        qs = DigitalDictionary.objects.filter(program_q(norm_prog), level__iexact=level).select_related('subject')
+        qs = DigitalDictionary.objects.filter(program_q(norm_prog), level__iexact=level).exclude(
+            Q(audio__isnull=True) | Q(audio='')
+        ).select_related('subject')
         return list(qs.order_by('?'))
 
     @classmethod
@@ -419,8 +833,94 @@ class ExamEngineService:
             official_prog_name = PROGRAM_NAMES.get(norm_program, 'Análisis y Desarrollo de Software')
             p_filter = program_q(norm_program)
 
-        # ── 1. Queryset Base Estrictamente Filtrado por Programa ──
-        qs = DigitalDictionary.objects.filter(p_filter).select_related('subject')
+        # ── 1. Queryset Base Estrictamente Filtrado por Programa (solo términos con audio real) ──
+        qs = DigitalDictionary.objects.filter(p_filter).exclude(
+            Q(audio__isnull=True) | Q(audio='')
+        ).select_related('subject')
+        available_audios = StorageService.list_bucket_keys('dictionary-audios')
+        if available_audios is not None:
+            qs = qs.filter(audio__in=available_audios)
+        all_program_terms = list(qs)
+
+        # Índice rápido palabra -> registro de diccionario para vincular imágenes/audios reales de MinIO
+        term_lookup = {
+            (getattr(t, 'word_id', '') or '').strip().lower(): t
+            for t in all_program_terms
+            if getattr(t, 'word_id', None)
+        }
+
+        def _clean_media(val: Optional[str]) -> str:
+            raw = (val or '').strip()
+            if not raw:
+                return ''
+            if raw.startswith('/api/media/'):
+                return raw.split('/')[-1]
+            return raw.lstrip('/')
+
+        def _img_url_for(term_obj=None, fallback_word: str = '') -> Optional[str]:
+            candidates = []
+            if term_obj and getattr(term_obj, 'image', None):
+                k = _clean_media(term_obj.image)
+                if k:
+                    candidates.append(k)
+            if fallback_word:
+                matched = term_lookup.get(fallback_word.strip().lower())
+                if matched and getattr(matched, 'image', None):
+                    k = _clean_media(matched.image)
+                    if k:
+                        candidates.append(k)
+                slug = fallback_word.strip().lower().replace(' ', '_')
+                candidates.append(f"{slug}.png")
+
+            for cand in candidates:
+                resolved = StorageService.resolve_file_key('dictionary-images', cand)
+                if resolved:
+                    return f"/api/media/dictionary-images/{resolved}"
+            if candidates:
+                return f"/api/media/dictionary-images/{candidates[0]}"
+            return None
+
+        def _audio_url_for(term_obj=None, fallback_word: str = '') -> Optional[str]:
+            candidates = []
+            if term_obj and getattr(term_obj, 'audio', None):
+                k = _clean_media(term_obj.audio)
+                if k:
+                    candidates.append(k)
+            if fallback_word:
+                matched = term_lookup.get(fallback_word.strip().lower())
+                if matched and getattr(matched, 'audio', None):
+                    k = _clean_media(matched.audio)
+                    if k:
+                        candidates.append(k)
+                slug = fallback_word.strip().lower().replace(' ', '_')
+                candidates.append(f"{slug}.mp3")
+
+            for cand in candidates:
+                resolved = StorageService.resolve_file_key('dictionary-audios', cand)
+                if resolved:
+                    return f"/api/media/dictionary-audios/{resolved}"
+            if candidates:
+                return f"/api/media/dictionary-audios/{candidates[0]}"
+            return None
+
+        def _has_real_minio_audio(term_obj) -> bool:
+            raw_a = _clean_media(getattr(term_obj, 'audio', '') or '')
+            if not raw_a:
+                w = (getattr(term_obj, 'word_id', '') or '').strip().lower().replace(' ', '_')
+                raw_a = f"{w}.mp3" if w else ''
+            return bool(raw_a and StorageService.resolve_file_key('dictionary-audios', raw_a))
+
+        def _has_real_minio_image(term_obj) -> bool:
+            raw_i = _clean_media(getattr(term_obj, 'image', '') or '')
+            if not raw_i:
+                w = (getattr(term_obj, 'word_id', '') or '').strip().lower().replace(' ', '_')
+                raw_i = f"{w}.png" if w else ''
+            return bool(raw_i and StorageService.resolve_file_key('dictionary-images', raw_i))
+
+        # Si la ficha/programa no tiene diccionario cargado en PostgreSQL, retornar lista vacía (Diccionario en construcción)
+        if not all_program_terms:
+            logger.info("Diccionario en construcción para '%s' (0 términos homologados). Examen deshabilitado.", program or norm_program)
+            return []
 
         if competence and competence != 'all':
             qs = qs.filter(competence__iexact=competence)
@@ -430,81 +930,63 @@ class ExamEngineService:
         else:
             terms = []
             for lvl in CEFR_LEVELS:
-                lvl_pool = list(qs.filter(level__iexact=lvl).order_by('?')[:limit_per_level])
+                lvl_pool = list(qs.filter(level__iexact=lvl).order_by('?')[:max(limit_per_level, 5)])
                 terms.extend(lvl_pool)
             random.shuffle(terms)
-            terms = terms[:total_questions]
 
-        # Respaldo de seguridad si el nivel específico tiene pocos términos dentro del MISMO programa
         if not terms:
-            logger.warning(
-                "Filtro restrictivo para programa '%s', nivel '%s'. Usando catálogo general del MISMO programa.",
-                norm_program,
-                level
-            )
-            fallback_qs = DigitalDictionary.objects.filter(p_filter).select_related('subject')
-            for lvl in CEFR_LEVELS:
-                lvl_pool = list(fallback_qs.filter(level__iexact=lvl).order_by('?')[:limit_per_level])
-                terms.extend(lvl_pool)
+            terms = list(all_program_terms)
             random.shuffle(terms)
-            terms = terms[:total_questions]
 
-        # Si la ficha/programa no tiene diccionario cargado en PostgreSQL, retornar lista vacía (Diccionario en construcción)
-        if not terms:
-            logger.info("Diccionario en construcción para '%s' (0 términos homologados). Examen deshabilitado.", program or norm_program)
-            return []
+        prog_fallback_words = {
+            'ADSO': ['Framework', 'Algorithm', 'Database', 'Middleware', 'Repository', 'Endpoint'],
+            'MECANICA': ['Caliper', 'Lathe', 'Bearing', 'Spindle', 'Micrometer', 'Gearbox'],
+            'MULTIMEDIA': ['Keyframe', 'Rendering', 'Vector', 'Storyboard', 'Timeline', 'Typography'],
+        }
+        fb_list = prog_fallback_words.get(norm_program, prog_fallback_words['ADSO'])
+
+        def _build_distractors(target_term_obj) -> List[str]:
+            clean_target = (getattr(target_term_obj, 'word_id', '') or '').strip().lower()
+            pool_words = [
+                (getattr(t, 'word_id', '') or '').strip()
+                for t in all_program_terms
+                if t.id != target_term_obj.id and (getattr(t, 'word_id', '') or '').strip().lower() != clean_target
+            ]
+            random.shuffle(pool_words)
+            picked: List[str] = []
+            for w in pool_words:
+                if len(picked) >= 3:
+                    break
+                if w and w not in picked:
+                    picked.append(w)
+            for fb_w in fb_list:
+                if len(picked) >= 3:
+                    break
+                if fb_w.lower() != clean_target and fb_w not in picked:
+                    picked.append(fb_w)
+            while len(picked) < 3:
+                picked.append(f"Option {len(picked) + 1}")
+            return picked
 
         questions: List[Dict[str, Any]] = []
 
-        # ── 2. MÓDULO READING: Vocabulario Técnico & Comprensión Lectora ──
-        # Muestra definición o contexto operativo del programa y pregunta:
-        # "What technical term does this definition refer to?"
-        for term in terms:
+        # ── 2. MÓDULO READING: Vocabulario Técnico & Comprensión Lectora con Imagen MinIO ──
+        reading_terms = sorted(terms, key=lambda t: 0 if _has_real_minio_image(t) else 1)[:16]
+        for term in reading_terms:
             term_word = getattr(term, 'word_id', None) or getattr(term, 'word', '')
             term_def = getattr(term, 'definition', '') or ''
-            term_lvl = getattr(term, 'level', 'A1') or 'A1'
+            term_lvl = (getattr(term, 'level', 'A1') or 'A1').upper()
+            if term_lvl not in CEFR_LEVELS:
+                term_lvl = 'A1'
 
-            # DISTRACTORES ESTRICTOS: Extraídos ÚNICAMENTE del MISMO programa formativo
-            distractor_qs = (
-                DigitalDictionary.objects.filter(p_filter)
-                .exclude(id=term.id)
-            )
-            distractor_words = list(
-                distractor_qs.exclude(word_id__isnull=True)
-                .exclude(word_id='')
-                .order_by('?')
-                .values_list('word_id', flat=True)[:12]
-            )
-
-            clean_term = str(term_word).strip().lower()
-            distractors = [
-                w.strip() for w in distractor_words
-                if w and w.strip().lower() != clean_term
-            ][:3]
-
-            # Si faltan distractores dentro del mismo programa, complementar con opciones técnicas del programa
-            prog_fallback_words = {
-                'ADSO': ['Framework', 'Algorithm', 'Database', 'Middleware', 'Repository', 'Endpoint'],
-                'MECANICA': ['Caliper', 'Lathe', 'Bearing', 'Spindle', 'Micrometer', 'Gearbox'],
-                'MULTIMEDIA': ['Keyframe', 'Rendering', 'Vector', 'Storyboard', 'Timeline', 'Typography'],
-            }
-            fb_list = prog_fallback_words.get(norm_program, prog_fallback_words['ADSO'])
-            for fb_w in fb_list:
-                if len(distractors) >= 3:
-                    break
-                if fb_w.lower() != clean_term and fb_w not in distractors:
-                    distractors.append(fb_w)
-
-            while len(distractors) < 3:
-                distractors.append(f"Option {len(distractors) + 1}")
-
+            distractors = _build_distractors(term)
             options = distractors + [term_word]
             random.shuffle(options)
             correct_index = options.index(term_word)
 
             diff_val = 2 if term_lvl == 'A1' else (4 if term_lvl == 'A2' else (6 if term_lvl == 'B1' else 8))
-            audio_url = f"/api/media/dictionary-audios/{term.audio}" if getattr(term, 'audio', None) else None
-            image_url = f"/api/media/dictionary-images/{term.image}" if getattr(term, 'image', None) else None
+            audio_url = _audio_url_for(term, term_word)
+            image_url = _img_url_for(term, term_word)
 
             questions.append({
                 'id': term.id,
@@ -515,7 +997,7 @@ class ExamEngineService:
                 'competence': 'Reading',
                 'competency': 'Reading',
                 'type': 'multiple',
-                'question': "What technical term does this definition refer to?",
+                'question': "What technical term matches this definition and visual cue?",
                 'prompt': f'"{term_def}"',
                 'options': options,
                 'correctAnswer': correct_index,
@@ -532,34 +1014,169 @@ class ExamEngineService:
                 'isDictionaryTerm': True,
             })
 
-        # ── 3. MÓDULO WRITING / GRAMMAR: Sintaxis, Morfología en Contexto y Sinónimos ──
-        # Extraído 100% del diccionario de ejercicios correspondiente a este programa
-        prog_exercises = list(PROGRAM_WRITING_EXERCISES.get(norm_program, []))
-        random.shuffle(prog_exercises)
-        writing_picks = prog_exercises[:6]
+        # ── 3. MÓDULO LISTENING: Comprensión Auditiva priorizando Audios Reales de MinIO ──
+        # Garantiza al menos 2 ítems de Listening por cada nivel CEFR (A1, A2, B1, B2)
+        used_listening_ids = set()
+        for lvl in CEFR_LEVELS:
+            if level and level != 'all' and lvl != level.upper():
+                continue
+            lvl_candidates = [
+                t for t in all_program_terms
+                if (getattr(t, 'level', 'A1') or 'A1').upper() == lvl and t.id not in used_listening_ids
+            ]
+            if not lvl_candidates:
+                lvl_candidates = [t for t in all_program_terms if t.id not in used_listening_ids]
+            random.shuffle(lvl_candidates)
+            # Priorizar términos con audio real cargado en MinIO para no depender de síntesis
+            lvl_candidates.sort(key=lambda t: (0 if _has_real_minio_audio(t) else 1, 0 if _has_real_minio_image(t) else 1))
+            for l_term in lvl_candidates[:2]:
+                used_listening_ids.add(l_term.id)
+                l_word = getattr(l_term, 'word_id', None) or ''
+                l_def = getattr(l_term, 'definition', '') or ''
+                distractors = _build_distractors(l_term)
+                options = distractors + [l_word]
+                random.shuffle(options)
+                correct_index = options.index(l_word)
+                diff_val = 2 if lvl == 'A1' else (4 if lvl == 'A2' else (6 if lvl == 'B1' else 8))
+                questions.append({
+                    'id': 5000 + l_term.id,
+                    'word': l_word,
+                    'wordId': l_word,
+                    'definition': l_def,
+                    'level': lvl,
+                    'competence': 'Listening',
+                    'competency': 'Listening',
+                    'type': 'listening',
+                    'question': "Listen carefully to the technical audio and select the matching term:",
+                    'prompt': l_word,
+                    'options': options,
+                    'correctAnswer': correct_index,
+                    'correct_answer': l_word,
+                    'correctAnswerText': l_word,
+                    'difficulty': diff_val,
+                    'difficultyTier': get_difficulty_tier(diff_val),
+                    'program': official_prog_name,
+                    'program_key': norm_program,
+                    'category': f"{official_prog_name} - Listening (Audio Técnico)",
+                    'audio': _audio_url_for(l_term, l_word),
+                    'image': _img_url_for(l_term, l_word),
+                    'uniqueKey': f"LIST-{norm_program}-{lvl}-{l_term.id}",
+                    'isDictionaryTerm': True,
+                })
 
-        for w_idx, ex in enumerate(writing_picks):
+        # ── 3.5 MÓDULO SPEAKING (Pronunciación con porcentaje obtenido y umbral mínimo 70%) ──
+        used_speaking_ids = set()
+        for lvl in CEFR_LEVELS:
+            if level and level != 'all' and lvl != level.upper():
+                continue
+            spk_candidates = [
+                t for t in all_program_terms
+                if (getattr(t, 'level', 'A1') or 'A1').upper() == lvl
+                and t.id not in used_speaking_ids
+                and t.id not in used_listening_ids
+            ]
+            if not spk_candidates:
+                spk_candidates = [t for t in all_program_terms if t.id not in used_speaking_ids]
+            random.shuffle(spk_candidates)
+            spk_candidates.sort(key=lambda t: (0 if _has_real_minio_audio(t) else 1, 0 if _has_real_minio_image(t) else 1))
+            for s_term in spk_candidates[:2]:
+                used_speaking_ids.add(s_term.id)
+                s_word = getattr(s_term, 'word_id', None) or ''
+                s_def = getattr(s_term, 'definition', '') or ''
+                diff_val = 2 if lvl == 'A1' else (4 if lvl == 'A2' else (6 if lvl == 'B1' else 8))
+                questions.append({
+                    'id': 6000 + s_term.id,
+                    'word': s_word,
+                    'wordId': s_word,
+                    'definition': s_def,
+                    'level': lvl,
+                    'competence': 'Speaking',
+                    'competency': 'Speaking',
+                    'type': 'speaking',
+                    'question': f'Escucha el audio del diccionario y pronuncia en inglés el término "{s_word}":',
+                    'prompt': s_def,
+                    'difficulty': diff_val,
+                    'difficultyTier': get_difficulty_tier(diff_val),
+                    'program': official_prog_name,
+                    'program_key': norm_program,
+                    'category': f"{official_prog_name} - Speaking (Pronunciación)",
+                    'audio': _audio_url_for(s_term, s_word),
+                    'image': _img_url_for(s_term, s_word),
+                    'passThreshold': SPEAKING_PASS_THRESHOLD,
+                    'uniqueKey': f"SPK-{norm_program}-{lvl}-{s_term.id}",
+                    'isDictionaryTerm': True,
+                })
+
+        # ── 4. MÓDULO GRAMMAR (Dinámica estilo Duolingo: ordenar la frase correcta + opción múltiple) ──
+        prog_sentence_order = list(PROGRAM_SENTENCE_ORDER_EXERCISES.get(norm_program, []))
+        for so_idx, so_ex in enumerate(prog_sentence_order):
+            so_level = so_ex.get('level', 'A1').upper()
+            if level and level != 'all' and so_level != level.upper():
+                continue
+            so_word = so_ex.get('word', 'Grammar')
+            so_tokens = list(so_ex.get('tokens', []))
+            # Garantizar que los bloques lleguen desordenados
+            expected_tokens = so_ex['correct_sentence'].split()
+            if so_tokens == expected_tokens and len(so_tokens) > 2:
+                random.shuffle(so_tokens)
+            so_diff = so_ex.get('difficulty', 3)
+            questions.append({
+                'id': 6500 + so_idx,
+                'word': so_word,
+                'wordId': so_word,
+                'definition': so_ex.get('explanation', ''),
+                'level': so_level,
+                'competence': 'Grammar',
+                'competency': 'Grammar',
+                'type': 'sentence_order',
+                'question': so_ex['question'],
+                'prompt': 'Selecciona los bloques en orden para construir la frase correcta en inglés.',
+                'tokens': so_tokens,
+                'correctAnswer': so_ex['correct_sentence'],
+                'correct_answer': so_ex['correct_sentence'],
+                'correctAnswerText': so_ex['correct_sentence'],
+                'explanation': so_ex.get('explanation', ''),
+                'difficulty': so_diff,
+                'difficultyTier': get_difficulty_tier(so_diff),
+                'program': official_prog_name,
+                'program_key': norm_program,
+                'category': f"{official_prog_name} - Grammar (Formar la frase)",
+                'audio': None,
+                'image': _img_url_for(fallback_word=so_word),
+                'uniqueKey': f"ORD-{norm_program}-{so_level}-{so_idx}",
+                'isDictionaryTerm': False,
+            })
+
+        prog_grammar = list(PROGRAM_WRITING_EXERCISES.get(norm_program, []))
+        if level and level != 'all':
+            grammar_picks = [ex for ex in prog_grammar if ex.get('level', '').upper() == level.upper()] or prog_grammar[:4]
+        else:
+            grammar_picks = []
+            for lvl in CEFR_LEVELS:
+                lvl_ex = [ex for ex in prog_grammar if ex.get('level', '').upper() == lvl]
+                random.shuffle(lvl_ex)
+                grammar_picks.extend(lvl_ex[:2])
+
+        for g_idx, ex in enumerate(grammar_picks):
             options = list(ex['options'])
             correct_text = ex['correct_answer']
-            if correct_text in options:
-                random.shuffle(options)
-                correct_idx = options.index(correct_text)
-            else:
+            if correct_text not in options:
                 options.append(correct_text)
-                random.shuffle(options)
-                correct_idx = options.index(correct_text)
+            random.shuffle(options)
+            correct_idx = options.index(correct_text)
 
-            w_level = ex.get('level', 'A2')
-            w_diff = ex.get('difficulty', 4)
+            g_level = ex.get('level', 'A2').upper()
+            g_diff = ex.get('difficulty', 4)
+            g_word = ex.get('word', 'Grammar Exercise')
 
             questions.append({
-                'id': 7000 + w_idx,
-                'word': ex.get('word', 'Writing Exercise'),
-                'wordId': ex.get('word', 'Writing Exercise'),
+                'id': 7000 + g_idx,
+                'word': g_word,
+                'wordId': g_word,
                 'definition': ex.get('prompt', ''),
-                'level': w_level,
-                'competence': 'Writing',
-                'competency': 'Writing',
+                'level': g_level,
+                'competence': 'Grammar',
+                'competency': 'Grammar',
                 'type': 'multiple',
                 'question': ex['question'],
                 'prompt': ex['prompt'],
@@ -567,14 +1184,45 @@ class ExamEngineService:
                 'correctAnswer': correct_idx,
                 'correct_answer': correct_text,
                 'correctAnswerText': correct_text,
+                'difficulty': g_diff,
+                'difficultyTier': get_difficulty_tier(g_diff),
+                'program': official_prog_name,
+                'program_key': norm_program,
+                'category': f"{official_prog_name} - Grammar ({ex.get('type_category', 'Sintaxis')})",
+                'audio': None,
+                'image': _img_url_for(fallback_word=g_word),
+                'uniqueKey': f"GRAM-{norm_program}-{g_level}-{g_idx}",
+                'isDictionaryTerm': False,
+            })
+
+        # ── 5. MÓDULO WRITING: Producción Escrita Guiada con Rúbrica e Imagen MinIO ──
+        prog_writing = list(PROGRAM_GUIDED_WRITING_PROMPTS.get(norm_program, []))
+        for w_idx, w_ex in enumerate(prog_writing):
+            w_level = w_ex.get('level', 'A1').upper()
+            if level and level != 'all' and w_level != level.upper():
+                continue
+            w_word = w_ex.get('word', 'Writing')
+            w_diff = w_ex.get('difficulty', 4)
+            questions.append({
+                'id': 8000 + w_idx,
+                'word': w_word,
+                'wordId': w_word,
+                'definition': w_ex.get('prompt', ''),
+                'level': w_level,
+                'competence': 'Writing',
+                'competency': 'Writing',
+                'type': 'writing',
+                'question': w_ex['question'],
+                'prompt': w_ex['prompt'],
+                'rubric': w_ex.get('rubric'),
                 'difficulty': w_diff,
                 'difficultyTier': get_difficulty_tier(w_diff),
                 'program': official_prog_name,
                 'program_key': norm_program,
-                'category': f"{official_prog_name} - Writing ({ex.get('type_category', 'Sintaxis')})",
+                'category': f"{official_prog_name} - Writing (Producción Guiada {w_level})",
                 'audio': None,
-                'image': None,
-                'uniqueKey': f"WRIT-{norm_program}-{w_idx}",
+                'image': _img_url_for(fallback_word=w_word),
+                'uniqueKey': f"WRIT-{norm_program}-{w_level}-{w_idx}",
                 'isDictionaryTerm': False,
             })
 

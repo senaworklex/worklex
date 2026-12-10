@@ -72,7 +72,6 @@ import { getTermsForProgram } from "../data/dictionariesByFicha";
 import { questions } from "../data";
 import { toast } from "../components/Toast";
 import { QuestionAuditCard } from "../components/QuestionAuditCard";
-import { playEnglishSpeech } from "../utils/speech";
 import { BrandLogo } from "../components/BrandLogo";
 import { RoleSwitcher } from "../components/RoleSwitcher";
 
@@ -883,7 +882,9 @@ function StudentVocabCard({
 
   const rawImageSrc = term.imageUrl || term.image;
   const imageKey = term.image || (term.imageUrl ? term.imageUrl.replace(/^\/api\/media\/dictionary-images\//, "") : `${termKey.toLowerCase().replace(/\s+/g, "_")}.png`);
-  const imageSrc = rawImageSrc ? resolveMediaUrl(rawImageSrc, "dictionary-images") : resolveMediaUrl(imageKey, "dictionary-images");
+  const imageSrc = rawImageSrc
+    ? api.resolveOptimizedImageUrl(rawImageSrc, 480)
+    : api.resolveOptimizedImageUrl(imageKey, 480);
 
   return (
     <motion.div
@@ -1028,7 +1029,7 @@ function StudentVocabCard({
                 {feedback.success ? (
                   <CheckCircle className="w-3.5 h-3.5 flex-shrink-0 text-emerald-600" strokeWidth={1.8} />
                 ) : (
-                  <Sparkles className="w-3.5 h-3.5 flex-shrink-0 text-amber-600" strokeWidth={1.8} />
+                  <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-600" strokeWidth={1.8} />
                 )}
                 <p className="text-[11px] leading-tight">{feedback.message}</p>
               </div>
@@ -1234,6 +1235,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
     correctAnswers: number;
     totalQuestions: number;
     feedback?: string;
+    competencyScores?: Record<"Listening" | "Speaking" | "Writing" | "Reading" | "Grammar", number>;
     answers?: Array<{
       questionId?: number;
       question: string;
@@ -1283,6 +1285,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
   const [isLoadingTerms, setIsLoadingTerms] = useState(true);
   const [selectedLevel, setSelectedLevel] = useState<string>("all");
   const [selectedCompetence, setSelectedCompetence] = useState<string>("all");
+  const [selectedLetter, setSelectedLetter] = useState<string>("all");
   const initialSearch = searchParams.get("term") || "";
   const [searchQuery, setSearchQuery] = useState<string>(initialSearch);
   const [showDictionaryModal, setShowDictionaryModal] = useState<boolean>(false);
@@ -1349,15 +1352,16 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
     fetchResults();
   }, [userId, activeProgram, activeProgramKey]);
 
-  // Cargar términos del Diccionario Digital filtrado estrictamente por la ficha seleccionada
+  // Cargar términos del Diccionario Digital filtrado por el programa activo (ADSO / Mecánica / Multimedia)
   useEffect(() => {
     let isCancelled = false;
     const fetchDictionary = async () => {
       setIsLoadingTerms(true);
       try {
+        const fichaMatch = (selectedDictProgram || "").match(/\b(\d{6,8})\b/);
         const docs = await api.getDocuments({
-          program: selectedDictProgram,
-          fichaId: selectedDictProgram,
+          program: selectedDictProgram || activeProgram || "ADSO",
+          fichaId: fichaMatch ? fichaMatch[1] : undefined,
         });
         if (isCancelled) return;
         if (Array.isArray(docs) && docs.length > 0) {
@@ -1444,6 +1448,95 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
     quizDuration: displayDuration,
   };
 
+  const extractSkillScores = (
+    test: any
+  ): Record<"Listening" | "Speaking" | "Writing" | "Reading" | "Grammar", number> | undefined => {
+    if (!test) return undefined;
+    const raw =
+      test.competencyScores ||
+      test.competency_scores ||
+      test.process?.competencyScores ||
+      null;
+    const byAbility = test.breakdown?.by_ability || test.process?.breakdown?.by_ability || null;
+    if (
+      raw ||
+      byAbility ||
+      test.listeningScore !== undefined ||
+      test.speakingScore !== undefined ||
+      test.writingScore !== undefined ||
+      test.readingScore !== undefined ||
+      test.grammarScore !== undefined
+    ) {
+      const pick = (skill: "Listening" | "Speaking" | "Writing" | "Reading" | "Grammar", camel: string, snake: string) => {
+        const direct = raw?.[skill];
+        if (direct !== undefined && direct !== null) return Math.round(Number(direct) || 0);
+        const abilityScore = byAbility?.[skill]?.score ?? byAbility?.[skill]?.accuracy;
+        if (abilityScore !== undefined && abilityScore !== null) return Math.round(Number(abilityScore) || 0);
+        const field = test[camel] ?? test[snake];
+        if (field !== undefined && field !== null) return Math.round(Number(field) || 0);
+        return 0;
+      };
+      return {
+        Listening: pick("Listening", "listeningScore", "listening_score"),
+        Speaking: pick("Speaking", "speakingScore", "speaking_score"),
+        Writing: pick("Writing", "writingScore", "writing_score"),
+        Reading: pick("Reading", "readingScore", "reading_score"),
+        Grammar: pick("Grammar", "grammarScore", "grammar_score"),
+      };
+    }
+
+    const ansList = test.answers || test.process?.userAnswers || test.process?.answers || [];
+    if (Array.isArray(ansList) && ansList.length > 0) {
+      const buckets: Record<"Listening" | "Speaking" | "Writing" | "Reading" | "Grammar", number[]> = {
+        Listening: [],
+        Speaking: [],
+        Writing: [],
+        Reading: [],
+        Grammar: [],
+      };
+      ansList.forEach((a: any) => {
+        const label = String(a?.competency || a?.category || a?.type || "").toLowerCase();
+        const key: "Listening" | "Speaking" | "Writing" | "Reading" | "Grammar" =
+          label.includes("speak") || label.includes("pronun")
+            ? "Speaking"
+            : label.includes("listen")
+            ? "Listening"
+            : label.includes("gram") || label.includes("sintax") || label.includes("error") || label.includes("frase") || label.includes("sentence_order")
+            ? "Grammar"
+            : label.includes("writ") || label.includes("escrit")
+            ? "Writing"
+            : "Reading";
+        const val =
+          a?.scoreAwarded !== undefined
+            ? Number(a.scoreAwarded)
+            : a?.isCorrect || a?.is_correct
+            ? 100
+            : 0;
+        buckets[key].push(Number.isFinite(val) ? val : 0);
+      });
+      const avg = (arr: number[]) => (arr.length > 0 ? Math.round(arr.reduce((s, n) => s + n, 0) / arr.length) : 0);
+      return {
+        Listening: avg(buckets.Listening),
+        Speaking: avg(buckets.Speaking),
+        Writing: avg(buckets.Writing),
+        Reading: avg(buckets.Reading),
+        Grammar: avg(buckets.Grammar),
+      };
+    }
+    return undefined;
+  };
+
+  const latestSkillScores = useMemo(() => {
+    const valid = testResults.find(
+      (r) =>
+        r.totalQuestions > 0 &&
+        r.level !== "Sin Nivel" &&
+        r.level !== "No Presentado" &&
+        !String(r.level || "").toLowerCase().includes("incompleto")
+    );
+    return extractSkillScores(valid || latestResult);
+  }, [testResults, latestResult]);
+
   const recentTests = testResults.length > 0
     ? testResults.slice(0, 10).map((test) => ({
         id: test.id,
@@ -1454,6 +1547,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
         correctAnswers: test.correctAnswers,
         totalQuestions: test.totalQuestions,
         feedback: test.feedback,
+        competencyScores: extractSkillScores(test),
         answers: test.answers || (test.process as any)?.answers || (test.process as any)?.userAnswers || [],
       }))
     : hasQuizResult
@@ -1467,6 +1561,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
           correctAnswers: displayCorrectAnswers,
           totalQuestions: displayTotalQuestions,
           feedback: latestResult?.feedback,
+          competencyScores: extractSkillScores(latestResult),
           answers: latestResult?.answers || (latestResult?.process as any)?.answers || [],
         },
       ]
@@ -1495,151 +1590,142 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
     return list;
   }, [testResults, latestResult]);
 
+  const availableLetters = useMemo(() => {
+    const letters = new Set<string>();
+    studyTerms.forEach((t) => {
+      const w = (t.wordId || t.name || "").trim();
+      if (w) letters.add(w[0].toUpperCase());
+    });
+    return Array.from(letters).sort();
+  }, [studyTerms]);
+
+  const activePracticeProgramSlug = useMemo(() => {
+    const p = (selectedDictProgram || activeProgram || "").toLowerCase();
+    if (p.includes("mecanic") || p.includes("mecánica") || p.includes("3520681")) return "mecanica";
+    if (p.includes("multi") || p.includes("2554901")) return "multimedia";
+    return "adso";
+  }, [selectedDictProgram, activeProgram]);
+
   // Filtrado estricto acumulativo (AND) de términos para el Espacio de Estudio
   const filteredTerms = useMemo(() => {
-    return studyTerms.filter((term) => {
-      // 1. Filtro por búsqueda de texto
-      const termName = (term.wordId || term.name || "").toLowerCase();
-      const def = (term.definition || "").toLowerCase();
-      const syn = (term.synonyms || "").toLowerCase();
-      const query = searchQuery.trim().toLowerCase();
-      const matchesSearch = !query || 
-        termName.includes(query) ||
-        def.includes(query) ||
-        syn.includes(query);
+    return studyTerms
+      .filter((term) => {
+        // 1. Filtro por búsqueda de texto
+        const termName = (term.wordId || term.name || "").toLowerCase();
+        const def = (term.definition || "").toLowerCase();
+        const syn = (term.synonyms || "").toLowerCase();
+        const query = searchQuery.trim().toLowerCase();
+        const matchesSearch = !query || 
+          termName.includes(query) ||
+          def.includes(query) ||
+          syn.includes(query);
 
-      // 2. Filtro por Habilidad (Category / Skill / Competence)
-      const termSkill = (term.competence || (term as any).skill || (term as any).category || "Grammar").toLowerCase();
-      const targetSkill = selectedCompetence.toLowerCase();
-      const matchesSkill = selectedCompetence === "all" || 
-        selectedCompetence === "Todas" || 
-        selectedCompetence === "Todos" ||
-        termSkill === targetSkill ||
-        (targetSkill === "listening" && (termSkill.includes("listen") || termSkill.includes("read")));
+        // 2. Filtro por Habilidad (Category / Skill / Competence)
+        const termSkill = (term.competence || (term as any).skill || (term as any).category || "Grammar").toLowerCase();
+        const targetSkill = selectedCompetence.toLowerCase();
+        const matchesSkill = selectedCompetence === "all" || 
+          selectedCompetence === "Todas" || 
+          selectedCompetence === "Todos" ||
+          termSkill === targetSkill ||
+          (targetSkill === "listening" && (termSkill.includes("listen") || termSkill.includes("read") || Boolean(term.audio || (term as any).audio_url || (term as any).audioUrl)));
 
-      // 3. Filtro por Nivel CEFR (A1, A2, B1, B2)
-      const termLevel = (term.level || "A1").toUpperCase();
-      const targetLevel = selectedLevel.toUpperCase();
-      const matchesLevel = selectedLevel === "all" || 
-        selectedLevel === "Todos" || 
-        selectedLevel === "Todas" ||
-        termLevel === targetLevel;
+        // 3. Filtro por Nivel CEFR (A1, A2, B1, B2)
+        const termLevel = (term.level || "A1").toUpperCase();
+        const targetLevel = selectedLevel.toUpperCase();
+        const matchesLevel = selectedLevel === "all" || 
+          selectedLevel === "Todos" || 
+          selectedLevel === "Todas" ||
+          termLevel === targetLevel;
 
-      return matchesSearch && matchesSkill && matchesLevel;
-    });
-  }, [studyTerms, selectedLevel, selectedCompetence, searchQuery]);
+        // 4. Filtro alfabético A-Z
+        const matchesLetter = selectedLetter === "all" || termName.startsWith(selectedLetter.toLowerCase());
 
-  // Síntesis de voz pedagógica nativa del navegador con velocidad 0.85
-  const speakText = (text: string, termId?: string) => {
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = "en-US";
-      utterance.rate = 0.88; // Velocidad pedagógica para aprendizaje técnico
-      if (termId) {
-        setPlayingTermId(termId);
-        utterance.onend = () => setPlayingTermId(null);
-        utterance.onerror = () => setPlayingTermId(null);
-      }
-      window.speechSynthesis.speak(utterance);
-    } else {
-      setPlayingTermId(null);
-    }
-  };
+        return matchesSearch && matchesSkill && matchesLevel && matchesLetter;
+      })
+      .sort((a, b) => (a.wordId || a.name || "").localeCompare(b.wordId || b.name || ""));
+  }, [studyTerms, selectedLevel, selectedCompetence, selectedLetter, searchQuery]);
 
-  const playPronunciation = (word: string, audioUrl?: string, termId?: string) => {
-    // Detener cualquier reproducción en curso
+  // Reproducción exclusiva de audios reales de MinIO (sin voz robótica)
+  const playPronunciation = async (word: string, audioUrl?: string, termId?: string) => {
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current = null;
     }
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
 
     const tId = termId || word;
+    const candidate = audioUrl || `${word.toLowerCase().replace(/\s+/g, "_")}.mp3`;
+    const resolved = resolveMediaUrl(candidate, "dictionary-audios");
 
-    if (audioUrl) {
-      const resolved = resolveMediaUrl(audioUrl, "dictionary-audios");
-      const audio = new Audio(resolved);
-      audio.loop = false;
-      audioRef.current = audio;
-      setPlayingTermId(tId);
-
-      audio.onended = () => {
-        setPlayingTermId(null);
-        audioRef.current = null;
-      };
-
-      audio.onerror = () => {
-        // Fallback silencioso sin alertas molestas
-        audioRef.current = null;
-        speakText(word, tId);
-      };
-
-      audio.play().catch(() => {
-        // Fallback silencioso sin alertas molestas
-        audioRef.current = null;
-        speakText(word, tId);
-      });
-    } else {
-      speakText(word, tId);
+    if (!resolved || !(await api.hasRealMinioAudio(resolved))) {
+      setPlayingTermId(null);
+      setAudioErrorMap((prev) => ({ ...prev, [tId]: true }));
+      toast.info(`"${word}" aún no tiene audio cargado en el diccionario.`);
+      return;
     }
+
+    setAudioErrorMap((prev) => ({ ...prev, [tId]: false }));
+    const audio = new Audio(resolved);
+    audio.loop = false;
+    audioRef.current = audio;
+    setPlayingTermId(tId);
+
+    audio.onended = () => {
+      setPlayingTermId(null);
+      audioRef.current = null;
+    };
+
+    audio.onerror = () => {
+      audioRef.current = null;
+      setPlayingTermId(null);
+      setAudioErrorMap((prev) => ({ ...prev, [tId]: true }));
+      toast.info(`No se pudo cargar el audio de "${word}".`);
+    };
+
+    audio.play().catch(() => {
+      audioRef.current = null;
+      setPlayingTermId(null);
+      toast.info(`No se pudo reproducir el audio de "${word}".`);
+    });
   };
 
   const handlePlayPronunciation = (term: api.ApiDocument) => {
     const termKey = term.wordId || term.name;
 
-    // 1. Si ya está sonando un audio de esa tarjeta, detenlo y cambia el estado a pausa
     if (playingTermId === termKey) {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
         audioRef.current = null;
       }
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
       setPlayingTermId(null);
       return;
     }
 
-    // 2. Intenta reproducir el archivo de audio. Si falla con error o no existe, ejecuta INMEDIATAMENTE speakText
     const mediaPath = term.audioUrl || term.audio;
     playPronunciation(termKey, mediaPath, termKey);
   };
 
-  // Práctica interactiva de pronunciación con fallback automático silencioso
   const handleVoicePractice = (term: api.ApiDocument) => {
     const termKey = term.wordId || term.name;
 
-    // 1. Si ya está sonando un audio de esa tarjeta, detenlo y cambia el estado a pausa
     if (playingTermId === termKey) {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
         audioRef.current = null;
       }
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
       setPlayingTermId(null);
       return;
     }
 
-    // 2. Detener cualquier reproducción previa
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current = null;
     }
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
     setPlayingTermId(null);
 
-    // 3. Intenta reproducir el archivo de audio o fallback nativo silencioso
     const mediaPath = term.audioUrl || term.audio;
     playPronunciation(termKey, mediaPath, termKey);
   };
@@ -2192,6 +2278,64 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                 ))}
               </div>
 
+              {/* Desglose por Habilidades del Último Examen */}
+              {latestSkillScores && (
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm">
+                  <div className="flex items-center justify-between mb-3.5">
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-sena-blue" strokeWidth={1.8} />
+                      <h5 className="font-bold text-slate-900 dark:text-white text-sm">
+                        Desglose por Habilidades (Última Evaluación)
+                      </h5>
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      Listening • Speaking • Writing • Reading • Grammar
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                    {(
+                      [
+                        { key: "Listening", label: "Listening", subtitle: "Comprensión Auditiva", icon: Volume2, accent: "text-cyan-700 bg-cyan-50 border-cyan-200" },
+                        { key: "Speaking", label: "Speaking", subtitle: "Pronunciación (mín. 70%)", icon: Mic, accent: "text-emerald-700 bg-emerald-50 border-emerald-200" },
+                        { key: "Writing", label: "Writing", subtitle: "Producción Escrita", icon: PenTool, accent: "text-rose-700 bg-rose-50 border-rose-200" },
+                        { key: "Reading", label: "Reading", subtitle: "Lectura y Vocabulario", icon: BookOpen, accent: "text-blue-700 bg-blue-50 border-blue-200" },
+                        { key: "Grammar", label: "Grammar", subtitle: "Gramática y Frases", icon: Languages, accent: "text-violet-700 bg-violet-50 border-violet-200" },
+                      ] as const
+                    ).map((skill) => {
+                      const val = latestSkillScores[skill.key] ?? 0;
+                      const SkillIcon = skill.icon;
+                      const barColor =
+                        val >= 70 ? "bg-[#39A900]" : val >= 50 ? "bg-amber-500" : "bg-rose-500";
+                      return (
+                        <div
+                          key={skill.key}
+                          className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/60 dark:bg-slate-800/40"
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${skill.accent}`}>
+                                <SkillIcon className="w-3.5 h-3.5" strokeWidth={1.8} />
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{skill.label}</p>
+                                <p className="text-[10px] text-slate-500 truncate">{skill.subtitle}</p>
+                              </div>
+                            </div>
+                            <span className="text-base font-extrabold text-slate-900 dark:text-white">{val}%</span>
+                          </div>
+                          <div className="h-1.5 bg-slate-200/80 dark:bg-slate-700 rounded-full overflow-hidden mt-2">
+                            <div
+                              className={`h-full ${barColor} rounded-full transition-all duration-500`}
+                              style={{ width: `${Math.min(Math.max(val, 0), 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Historial de Pruebas Realizadas y Retroalimentación */}
               <div className="grid lg:grid-cols-3 gap-6">
                 {/* Historial */}
@@ -2260,6 +2404,19 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                                 <Clock className="w-3 h-3" strokeWidth={1.8} />
                                 <span>{test.duration}</span>
                               </p>
+                              {test.competencyScores && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                  {(["Listening", "Speaking", "Writing", "Reading", "Grammar"] as const).map((sk) => (
+                                    <span
+                                      key={sk}
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300"
+                                    >
+                                      <span className="text-slate-500">{sk}:</span>
+                                      <span>{test.competencyScores?.[sk] ?? 0}%</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
 
@@ -2479,7 +2636,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                     {selectedDictProgram} — Diccionario Técnico Especializado
                   </h3>
                   <p className="text-sm text-slate-600 max-w-3xl leading-relaxed">
-                    Repositorio central de vocabulario técnico, pronunciación nativa y recursos multimedia asociados a su ficha de formación.
+                    Consulta el vocabulario técnico, imágenes y audios de pronunciación de tu programa de formación.
                   </p>
                 </div>
                 <button
@@ -2492,35 +2649,28 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                 </button>
               </div>
 
-              {/* Métricas Consolidadas Reales: Palabras, Imágenes, Audios, Videos */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              {/* Contadores del diccionario: Palabras, Imágenes y Audios */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
                   <span className="text-xs text-slate-500 font-medium block mb-1">Palabras</span>
                   <span className="text-2xl font-bold text-slate-800 font-mono">
                     {dictionaryMetrics.words}
                   </span>
-                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Términos Filtrados</span>
+                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Términos disponibles</span>
                 </div>
                 <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
                   <span className="text-xs text-slate-500 font-medium block mb-1">Imágenes</span>
                   <span className="text-2xl font-bold text-slate-800 font-mono">
                     {dictionaryMetrics.images}
                   </span>
-                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Recursos Visuales</span>
+                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Imágenes técnicas</span>
                 </div>
                 <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
                   <span className="text-xs text-slate-500 font-medium block mb-1">Audios</span>
                   <span className="text-2xl font-bold text-slate-800 font-mono">
                     {dictionaryMetrics.audios}
                   </span>
-                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Pronunciación Nativa</span>
-                </div>
-                <div className="bg-slate-50 border border-slate-100 rounded-xl p-4">
-                  <span className="text-xs text-slate-500 font-medium block mb-1">Videos</span>
-                  <span className="text-2xl font-bold text-slate-800 font-mono">
-                    {dictionaryMetrics.videos}
-                  </span>
-                  <span className="text-[10px] text-slate-400 block mt-0.5 font-medium">Videoclips Técnicos</span>
+                  <span className="text-[10px] text-emerald-600 block mt-0.5 font-medium">Audios del diccionario</span>
                 </div>
               </div>
 
@@ -2557,7 +2707,7 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
               ) : (
                 <div className="space-y-6 pt-2">
                   <div className="flex items-center justify-between gap-3 pt-2 flex-wrap">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setShowDictionaryModal(true)}
@@ -2565,6 +2715,27 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                       >
                         <BookOpen className="w-4 h-4" strokeWidth={1.8} />
                         <span>Modo Enfoque Pantalla Completa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/practice?program=${activePracticeProgramSlug}&tab=grammar`)}
+                        className="bg-[#00324D] hover:bg-[#004569] text-white font-medium px-3.5 py-2 rounded-xl shadow-xs transition-all flex items-center gap-1.5 text-xs cursor-pointer"
+                      >
+                        <span>Practicar Gramática / Matching</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/practice?program=${activePracticeProgramSlug}&tab=reading`)}
+                        className="border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold px-3.5 py-2 rounded-xl transition-all text-xs cursor-pointer"
+                      >
+                        Reading Técnico
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/practice?program=${activePracticeProgramSlug}&tab=writing`)}
+                        className="border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold px-3.5 py-2 rounded-xl transition-all text-xs cursor-pointer"
+                      >
+                        Escritura Guiada
                       </button>
                     </div>
 
@@ -2602,10 +2773,10 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                       )}
                     </div>
 
-                    {/* Filtro por Competencia con Contadores Dinámicos */}
+                    {/* Filtro por Competencia con Contadores Dinámicos (4 Habilidades + Gramática) */}
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
                       <span className="text-xs text-slate-500 font-medium mr-1 whitespace-nowrap">Habilidad:</span>
-                      {["all", "Speaking", "Writing", "Grammar", "Reading"].map(comp => (
+                      {["all", "Reading", "Writing", "Listening", "Speaking", "Grammar"].map(comp => (
                         <button
                           key={comp}
                           type="button"
@@ -2639,12 +2810,13 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                         </button>
                       ))}
 
-                      {(selectedLevel !== "all" || selectedCompetence !== "all" || searchQuery) && (
+                      {(selectedLevel !== "all" || selectedCompetence !== "all" || selectedLetter !== "all" || searchQuery) && (
                         <button
                           type="button"
                           onClick={() => {
                             setSelectedLevel("all");
                             setSelectedCompetence("all");
+                            setSelectedLetter("all");
                             setSearchQuery("");
                           }}
                           className="ml-2 text-xs text-rose-600 hover:underline flex items-center gap-1 font-medium whitespace-nowrap cursor-pointer"
@@ -2655,6 +2827,38 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                       )}
                     </div>
                   </div>
+
+                  {/* Índice Alfabético A–Z */}
+                  {availableLetters.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 bg-white dark:bg-slate-900/60 px-4 py-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">A–Z:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedLetter("all")}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          selectedLetter === "all"
+                            ? "bg-[#39A900] text-white"
+                            : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200"
+                        }`}
+                      >
+                        Todas
+                      </button>
+                      {availableLetters.map((letter) => (
+                        <button
+                          key={letter}
+                          type="button"
+                          onClick={() => setSelectedLetter(selectedLetter === letter ? "all" : letter)}
+                          className={`w-7 h-7 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center justify-center ${
+                            selectedLetter === letter
+                              ? "bg-[#00324D] text-white"
+                              : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/70 dark:border-slate-700"
+                          }`}
+                        >
+                          {letter}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Cuadrícula de Términos Directamente Visible */}
                   {filteredTerms.length > 0 ? (
@@ -2806,35 +3010,28 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
 
                     {/* Cuerpo del Modal: Grid Responsivo con scroll vertical */}
                     <div className="overflow-y-auto p-6 flex-1 bg-slate-50/50 space-y-5">
-                      {/* Métricas Consolidadas Reales en Tiempo Real */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {/* Contadores del diccionario en el modal */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
                           <span className="text-[11px] text-slate-500 font-medium block">Palabras</span>
                           <span className="text-xl font-bold text-slate-800 dark:text-white font-mono">
                             {dictionaryMetrics.words}
                           </span>
-                          <span className="text-[10px] text-emerald-600 block font-medium">Términos Filtrados</span>
+                          <span className="text-[10px] text-emerald-600 block font-medium">Términos disponibles</span>
                         </div>
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
                           <span className="text-[11px] text-slate-500 font-medium block">Imágenes</span>
                           <span className="text-xl font-bold text-slate-800 dark:text-white font-mono">
                             {dictionaryMetrics.images}
                           </span>
-                          <span className="text-[10px] text-emerald-600 block font-medium">Recursos Visuales</span>
+                          <span className="text-[10px] text-emerald-600 block font-medium">Imágenes técnicas</span>
                         </div>
                         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
                           <span className="text-[11px] text-slate-500 font-medium block">Audios</span>
                           <span className="text-xl font-bold text-slate-800 dark:text-white font-mono">
                             {dictionaryMetrics.audios}
                           </span>
-                          <span className="text-[10px] text-emerald-600 block font-medium">Pronunciación Nativa</span>
-                        </div>
-                        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-3 shadow-xs">
-                          <span className="text-[11px] text-slate-500 font-medium block">Videos</span>
-                          <span className="text-xl font-bold text-slate-800 dark:text-white font-mono">
-                            {dictionaryMetrics.videos}
-                          </span>
-                          <span className="text-[10px] text-slate-400 block font-medium">Videoclips Técnicos</span>
+                          <span className="text-[10px] text-emerald-600 block font-medium">Audios del diccionario</span>
                         </div>
                       </div>
 
@@ -2951,6 +3148,32 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
                 </div>
                 <p className="text-xs font-semibold text-muted-foreground">{selectedTest.date}</p>
               </div>
+
+              {selectedTest.competencyScores && (
+                <div className="rounded-xl border border-border p-4 bg-muted/15">
+                  <p className="text-xs font-bold text-foreground mb-2.5">
+                    Desglose por Habilidades (Listening, Speaking, Writing, Reading y Grammar)
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    {(["Listening", "Speaking", "Writing", "Reading", "Grammar"] as const).map((skill) => {
+                      const val = selectedTest.competencyScores?.[skill] ?? 0;
+                      const barColor =
+                        val >= 70 ? "bg-sena-green" : val >= 50 ? "bg-amber-500" : "bg-rose-500";
+                      return (
+                        <div key={skill} className="rounded-lg bg-white border border-border p-2.5">
+                          <div className="flex items-center justify-between text-xs mb-1">
+                            <span className="font-semibold text-slate-700">{skill}</span>
+                            <span className="font-bold text-foreground">{val}%</span>
+                          </div>
+                          <div className="h-1.5 bg-muted rounded-full overflow-hidden">
+                            <div className={`h-full ${barColor}`} style={{ width: `${Math.min(Math.max(val, 0), 100)}%` }} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Desglose Pedagógico Pregunta a Pregunta */}
               <div className="rounded-2xl border border-border p-4 bg-slate-50/50 space-y-3">

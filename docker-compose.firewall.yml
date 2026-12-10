@@ -5,8 +5,12 @@ services:
     profiles:
       - firewall
     restart: unless-stopped
+    depends_on:
+      worklex_proxy:
+        condition: service_healthy
     volumes:
-      - ./acquis.yaml:/etc/crowdsec/acquis.yaml
+      - ./acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - ./proxy/logs:/var/log/nginx:ro
     deploy:
       resources:
         limits:
@@ -17,5 +21,4 @@ services:
 
 networks:
   worklex_network:
-    name: worklex_network
     driver: bridge

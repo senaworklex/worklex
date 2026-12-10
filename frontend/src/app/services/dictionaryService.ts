@@ -1,17 +1,9 @@
-import { uploadMediaFile } from "./api";
+import { API_BASE, uploadMediaFile } from "./api";
 import { getValidAccessToken } from "../utils/sessionManager";
 import {
   DictionaryWord,
   CreateDictionaryWord,
 } from "../types/dictionary";
-
-const API_BASE = (() => {
-  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-  if (configured) {
-    return configured;
-  }
-  return '/api';
-})();
 
 function getAuthHeaders(): Record<string, string> {
   const token = getValidAccessToken();

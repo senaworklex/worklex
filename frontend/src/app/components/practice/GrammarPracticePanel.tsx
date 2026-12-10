@@ -133,7 +133,7 @@ function SentenceBuilderCard({
           disabled={submitting || selectedIndices.length !== sourceTokens.length}
           className="px-4 py-2 rounded-xl bg-[#39A900] hover:bg-[#2e8600] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
         >
-          <Sparkles className="w-4 h-4" />
+          <CheckCircle2 className="w-4 h-4" />
           {submitting ? 'Verificando...' : 'Verificar oración'}
         </button>
         <button
@@ -238,7 +238,7 @@ function MatchingCard({
           disabled={submitting || !allSelected}
           className="px-4 py-2 rounded-xl bg-[#39A900] hover:bg-[#2e8600] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
         >
-          <Sparkles className="w-4 h-4" />
+          <CheckCircle2 className="w-4 h-4" />
           {submitting ? 'Evaluando...' : 'Comprobar emparejamiento'}
         </button>
         <button
@@ -333,7 +333,7 @@ function ErrorIdentificationCard({
         disabled={submitting || !selected}
         className="px-4 py-2 rounded-xl bg-[#39A900] hover:bg-[#2e8600] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
       >
-        <Sparkles className="w-4 h-4" />
+        <CheckCircle2 className="w-4 h-4" />
         {submitting ? 'Verificando...' : 'Confirmar corrección'}
       </button>
 

@@ -5,12 +5,49 @@ import {
   readRawAccessToken,
 } from '../utils/sessionManager';
 
-const API_BASE = (() => {
-  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-  if (configured) {
-    return configured;
+function isLocalOrDifferentOrigin(targetUrl: string): boolean {
+  if (typeof window === 'undefined' || !window.location) {
+    return false;
   }
-  return '/api';
+  const hostname = (window.location.hostname || '').toLowerCase();
+  const isLocalHost =
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '0.0.0.0' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    /^10\./.test(hostname) ||
+    /^192\.168\./.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname) ||
+    window.location.port === '5173';
+
+  if (isLocalHost) {
+    return true;
+  }
+  try {
+    const parsed = new URL(targetUrl);
+    return parsed.origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+export const API_BASE = (() => {
+  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (!configured) {
+    return '/api';
+  }
+  if (configured.startsWith('http://') || configured.startsWith('https://')) {
+    if (isLocalOrDifferentOrigin(configured)) {
+      try {
+        const parsed = new URL(configured);
+        return (parsed.pathname || '/api').replace(/\/+$/, '') || '/api';
+      } catch {
+        return '/api';
+      }
+    }
+  }
+  return configured;
 })();
 
 const MEDIA_BASE = (() => {
@@ -18,9 +55,13 @@ const MEDIA_BASE = (() => {
   if (!configured) {
     return '';
   }
-  // En navegador, si VITE_MEDIA_URL coincide con el origen actual, usar rutas relativas /api/media/...
-  if (typeof window !== 'undefined' && window.location?.origin === configured) {
-    return '';
+  // En navegador, usar siempre rutas relativas (/api/media/...) cuando coincide el origen,
+  // cuando se ejecuta en desarrollo/localhost (:5173, :80, IP local) o cuando el origen actual
+  // difiere del dominio configurado para evitar peticiones cross-origin innecesarias.
+  if (typeof window !== 'undefined' && window.location) {
+    if (window.location.origin === configured || isLocalOrDifferentOrigin(configured)) {
+      return '';
+    }
   }
   return configured;
 })();
@@ -157,7 +198,27 @@ export interface ApiTestResult {
   feedback?: string;
   duration?: string;
   completedAt: string;
+  passed?: boolean;
+  listeningScore?: number;
+  writingScore?: number;
+  readingScore?: number;
+  grammarScore?: number;
+  listening_score?: number;
+  writing_score?: number;
+  reading_score?: number;
+  grammar_score?: number;
+  competencyScores?: Record<string, number>;
+  competency_scores?: Record<string, number>;
+  breakdown?: {
+    by_ability?: Record<string, { correct: number; total: number; score?: number; accuracy?: number }>;
+    by_difficulty?: Record<string, { correct?: number; total: number; failed?: number; accuracy?: number }>;
+  };
   process?: {
+    competencyScores?: Record<string, number>;
+    breakdown?: {
+      by_ability?: Record<string, { correct: number; total: number; score?: number; accuracy?: number }>;
+    };
+    userAnswers?: Array<any>;
     answers?: Array<{
       questionId: number;
       question: string;
@@ -1410,7 +1471,7 @@ export function getEmbedVideoUrl(url?: string | null): string | null {
   return null;
 }
 
-// ─── Exam Multimedia (Speaking & ElevenLabs TTS) ─────────────────────────────
+// ─── Exam Multimedia (Pronunciación y Medios MinIO) ──────────────────────────
 
 export interface SpeakingUploadResponse {
   audio_url: string;
@@ -1419,21 +1480,23 @@ export interface SpeakingUploadResponse {
   status: string;
 }
 
-export interface TTSResponse {
-  audio_url: string | null;
-  cached: boolean;
-  fallback?: string;
-  error?: string;
-}
-
 export function getMediaUrl(bucket: string, fileKey?: string): string {
   if (!fileKey) return '';
 
   let clean = fileKey.trim();
 
-  // URLs externas absolutas (CDNs o servicios externos)
+  // Si es una URL absoluta que apunta a /api/media/ en otro origen (ej. dominio prod desde localhost:5173), normalizar a relativa
   if ((clean.startsWith('http://') || clean.startsWith('https://')) && !clean.includes(':9000/')) {
-    return clean;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.pathname.startsWith('/api/media/') && isLocalOrDifferentOrigin(parsed.origin)) {
+        clean = parsed.pathname;
+      } else {
+        return clean;
+      }
+    } catch {
+      return clean;
+    }
   }
 
   // Si contiene referencia a puerto 9000 o MinIO interno, extraer la ruta
@@ -1458,8 +1521,17 @@ export function resolveMediaUrl(pathOrUrl?: string, defaultBucket: string = 'dic
 
   let clean = pathOrUrl.trim();
 
-  // URLs externas válidas (ej. CDNs o Unsplash sin puerto 9000)
+  // URLs externas válidas (ej. CDNs o Unsplash sin puerto 9000).
+  // Si apunta a /api/media/... en otro dominio mientras corremos en origen local/distinto, convertir a ruta relativa.
   if ((clean.startsWith('http://') || clean.startsWith('https://')) && !clean.includes(':9000/')) {
+    try {
+      const parsed = new URL(clean);
+      if (parsed.pathname.startsWith('/api/media/') && isLocalOrDifferentOrigin(parsed.origin)) {
+        return `${MEDIA_BASE}${parsed.pathname}${parsed.search}`;
+      }
+    } catch {
+      // mantener URL original si no es parseable
+    }
     return clean;
   }
 
@@ -1501,6 +1573,44 @@ export function resolveMediaUrl(pathOrUrl?: string, defaultBucket: string = 'dic
   return `${MEDIA_BASE}/api/media/${bucket}/${pureKey}`;
 }
 
+/**
+ * Genera una URL optimizada (WebP/JPEG redimensionado y cacheado en el backend)
+ * para imágenes servidas desde MinIO a través de `/api/media/dictionary-images/`.
+ */
+export function resolveOptimizedImageUrl(
+  pathOrUrl?: string,
+  width: number = 480,
+  quality: number = 78
+): string {
+  const baseUrl = resolveMediaUrl(pathOrUrl, 'dictionary-images');
+  if (!baseUrl) return '';
+  if (!baseUrl.includes('/api/media/dictionary-images/')) return baseUrl;
+  if (baseUrl.toLowerCase().endsWith('.svg') || baseUrl.includes('?')) return baseUrl;
+  return `${baseUrl}?w=${Math.round(width)}&q=${Math.round(quality)}`;
+}
+
+// Caché ligero en memoria para comprobar en 0ms si un audio real existe en MinIO (sin trama de silencio)
+const minioAudioAvailabilityCache = new Map<string, boolean>();
+
+export async function hasRealMinioAudio(resolvedUrl: string): Promise<boolean> {
+  if (!resolvedUrl) return false;
+  if (minioAudioAvailabilityCache.has(resolvedUrl)) {
+    return Boolean(minioAudioAvailabilityCache.get(resolvedUrl));
+  }
+  try {
+    const resp = await fetch(resolvedUrl, { method: 'HEAD' });
+    const isFallback = resp.headers.get('X-Media-Fallback') === 'true';
+    const ok = resp.ok && !isFallback;
+    // Cachear solo resultados definitivos (200 real, fallback explícito o 404); nunca cachear fallos transitorios 5xx
+    if (ok || isFallback || resp.status === 404) {
+      minioAudioAvailabilityCache.set(resolvedUrl, ok);
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function uploadSpeakingAudio(
   audioBlob: Blob,
   questionId: number | string,
@@ -1533,6 +1643,9 @@ export async function uploadSpeakingAudio(
 export interface SpeakingEvaluationResponse {
   success: boolean;
   score: number;
+  pass_threshold?: number;
+  passed?: boolean;
+  capture_error?: string | null;
   transcription: string;
   target: string;
   spoken_text?: string;
@@ -1549,7 +1662,8 @@ export async function evaluateSpeakingAudio(
   targetWord: string,
   questionId?: number | string,
   level?: string,
-  transcript?: string
+  transcript?: string,
+  captureError?: string | null
 ): Promise<SpeakingEvaluationResponse> {
   const formData = new FormData();
   formData.append('audio', audioBlob, `speaking_${questionId || 'eval'}.webm`);
@@ -1557,6 +1671,7 @@ export async function evaluateSpeakingAudio(
   if (questionId) formData.append('question_id', String(questionId));
   if (level) formData.append('level', level);
   if (transcript) formData.append('transcript', transcript);
+  if (captureError) formData.append('capture_error', captureError);
 
   const token = getAccessTokenOrExpire();
   const headers: HeadersInit = {};
@@ -1588,6 +1703,9 @@ export async function evaluateSpeakingAudio(
   return {
     success: false,
     score: 0,
+    pass_threshold: 70,
+    passed: false,
+    capture_error: captureError || 'network',
     transcription: transcript || "",
     spoken_text: transcript || "",
     target: targetWord,
@@ -1595,25 +1713,12 @@ export async function evaluateSpeakingAudio(
     ipa: `/${targetWord.toLowerCase()}/`,
     is_correct: false,
     feedback: "No se pudo conectar con el servicio de evaluación de pronunciación. Verifica tu conexión e intenta de nuevo.",
-    phonetic_tips: "Verifica que el micrófono funcione correctamente y articula claramente cada término técnico.",
+    phonetic_tips: "Verifica que el micrófono funcione correctamente y pronuncia claramente el término en inglés.",
     audio_url: "",
   };
 }
 
-export async function generateExamTTS(
-  text: string,
-  questionId?: number | string
-): Promise<TTSResponse> {
-  const response = await fetch(`${API_BASE}/exam/tts/`, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ text, question_id: questionId }),
-  });
-
-  return handleResponse<TTSResponse>(response);
-}
-
-// ─── Motor de Examen Adaptativo Dinámico (Diccionario ADSO) ──────────────────
+// ─── Motor de Examen Dinámico (Diccionario Técnico SENA) ─────────────────────
 
 export interface AdaptiveExamStartResponse {
   session_id: string;
@@ -1778,39 +1883,9 @@ export interface ProgramVideo {
   description: string;
 }
 
-export async function getProgramVideos(program?: string): Promise<ProgramVideo[]> {
-  const query = program ? `?program=${encodeURIComponent(program)}` : '';
-  try {
-    const res = await safeFetch(`${API_BASE}/dictionary/videos/${query}`, {
-      headers: getAuthHeaders(),
-    });
-    if (res.ok) {
-      return await handleResponse<ProgramVideo[]>(res);
-    }
-  } catch {
-    // fallback
-  }
-
-  const progUpper = (program || '').toUpperCase();
-  if (progUpper.includes('MECANICA') || progUpper.includes('3520681')) {
-    return [
-      { id: 1, title: 'Mecanizado CNC y Herramientas Rotativas', duration: '14:30', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4', description: 'Operación de tornos, fresadoras y metrología.' },
-      { id: 2, title: 'Tribología y Sistemas de Lubricación', duration: '11:15', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4', description: 'Reducción de fricción y mantenimiento predictivo industrial.' },
-      { id: 3, title: 'Tolerancias Geométricas e ISO', duration: '16:40', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4', description: 'Ajustes, holguras y calibración dimensional.' },
-    ];
-  }
-  if (progUpper.includes('MULTI') || progUpper.includes('2554901') || progUpper.includes('DISEÑO')) {
-    return [
-      { id: 1, title: 'Composición Digital y Animación 2D', duration: '13:50', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4', description: 'Principios de animación, keyframes y renderizado vectorial.' },
-      { id: 2, title: 'Diseño UI/UX y Prototipado Interactivo', duration: '17:25', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4', description: 'Jerarquía visual, wireframes y experiencia de usuario.' },
-      { id: 3, title: 'Producción y Masterización Audiovisual', duration: '19:00', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4', description: 'Captura, sincronización de sonido y códecs de compresión.' },
-    ];
-  }
-  return [
-    { id: 1, title: 'Fundamentos de Desarrollo de Software', duration: '12:45', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4', description: 'Introducción al ciclo de vida del software y metodologías ágiles.' },
-    { id: 2, title: 'Arquitectura de APIs RESTful y Django', duration: '15:20', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4', description: 'Diseño y consumo de servicios backend estructurados.' },
-    { id: 3, title: 'Control de Versiones y Flujos Git', duration: '18:10', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4', description: 'Gestión de repositorios, ramas y despliegue continuo.' },
-  ];
+export async function getProgramVideos(_program?: string): Promise<ProgramVideo[]> {
+  // Sección de videos educativos externos retirada por enlaces no disponibles
+  return [];
 }
 
 
@@ -1891,8 +1966,9 @@ export const api = {
   uploadSpeakingAudio,
   evaluateSpeakingAudio,
   uploadMediaFile,
-  generateExamTTS,
   resolveMediaUrl,
+  resolveOptimizedImageUrl,
+  hasRealMinioAudio,
   getMediaUrl,
   startAdaptiveExam,
   getAdaptiveBank,

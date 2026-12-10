@@ -30,6 +30,12 @@ PROGRAMS = [
         'short_name': 'Mecánica',
         'description': 'Mantenimiento preventivo, herramientas de precisión, diagnóstico de fallas y seguridad.',
     },
+    {
+        'id': 'multimedia',
+        'name': 'Producción Multimedia',
+        'short_name': 'Multimedia',
+        'description': 'Diseño vectorial, edición de video, audio, animación, tipografía y flujos de renderizado.',
+    },
 ]
 
 LEVELS = [
@@ -433,6 +439,280 @@ GRAMMAR_EXERCISES: List[Dict[str, Any]] = [
         'corrected_sentence': 'If the master cylinder seals leaked, the brake pedal would become spongy.',
         'explanation': 'Cuando la condición está en pasado simple ("leaked"), el resultado hipotético usa "would + verbo base" ("would become"), nunca pasado tras un modal.',
     },
+
+    # ── Ejercicios ampliados Mecánica (EJERCICIOS - MECÁNICA_lili.docx) ──────
+    {
+        'id': 'sb-mec-basic-3',
+        'program': 'mecanica',
+        'level': 'basic',
+        'subtype': 'sentence_building',
+        'title': 'Uso de Calibrador Vernier (Word Order)',
+        'grammar_topic': 'Presente Simple + Instrumentos de Medición',
+        'instruction': 'Ordena las palabras para describir cómo el técnico mide el diámetro de un eje.',
+        'tokens': ['shaft', 'with', 'measures', 'the', 'caliper.', 'The', 'a', 'mechanic', 'vernier'],
+        'correct_sentence': 'The mechanic measures the shaft with a vernier caliper.',
+        'explanation': 'Estructura afirmativa básica en presente simple: Sujeto ("The mechanic") + verbo en 3.ª persona ("measures") + objeto ("the shaft") + instrumento ("with a vernier caliper").',
+    },
+    {
+        'id': 'sb-mec-int-3',
+        'program': 'mecanica',
+        'level': 'intermediate',
+        'subtype': 'sentence_building',
+        'title': 'Diagnóstico de Presión de Aceite (Word Order)',
+        'grammar_topic': 'Verbo Modal (should) + Causa Técnica',
+        'instruction': 'Ordena las palabras para redactar una acción recomendada ante baja presión de aceite.',
+        'tokens': ['the', 'pressure', 'inspect', 'oil', 'Technicians', 'when', 'drops.', 'pump', 'should', 'the'],
+        'correct_sentence': 'Technicians should inspect the oil pump when the pressure drops.',
+        'explanation': 'El modal "should" introduce una recomendación técnica seguido del verbo base ("should inspect"), conectado con la cláusula temporal "when the pressure drops".',
+    },
+    {
+        'id': 'mt-mec-basic-2',
+        'program': 'mecanica',
+        'level': 'basic',
+        'subtype': 'matching',
+        'title': 'Emparejamiento: Herramientas Manuales y de Precisión',
+        'grammar_topic': 'Herramientas de Taller (Mecánica)',
+        'instruction': 'Empareja cada herramienta mecánica con su función específica en el taller.',
+        'pairs': [
+            {
+                'id': 'p1',
+                'left': 'Vernier Caliper',
+                'right': 'Measures internal, external, and depth dimensions with millimeter precision.',
+            },
+            {
+                'id': 'p2',
+                'left': 'Socket Wrench (Ratchet)',
+                'right': 'Tightens or loosens hexagonal nuts and bolts in confined spaces.',
+            },
+            {
+                'id': 'p3',
+                'left': 'Micrometer',
+                'right': 'Checks ultra-fine tolerances of pistons, shafts, and brake rotors.',
+            },
+            {
+                'id': 'p4',
+                'left': 'Hydraulic Jack',
+                'right': 'Lifts heavy vehicle chassis safely before placing jack stands.',
+            },
+        ],
+        'explanation': 'Identificar cada herramienta en inglés permite interpretar fichas técnicas y listas de alistamiento de taller.',
+    },
+    {
+        'id': 'mt-mec-int-2',
+        'program': 'mecanica',
+        'level': 'intermediate',
+        'subtype': 'matching',
+        'title': 'Emparejamiento: Fallas de Vehículo y Diagnóstico',
+        'grammar_topic': 'Diagnóstico de Fallas Automotrices',
+        'instruction': 'Relaciona cada falla común del vehículo con su causa técnica más probable.',
+        'pairs': [
+            {
+                'id': 'p1',
+                'left': 'Engine overheating on highway',
+                'right': 'Stuck thermostat valve or low coolant level in the radiator.',
+            },
+            {
+                'id': 'p2',
+                'left': 'Battery fails to hold charge while driving',
+                'right': 'Faulty alternator or loose serpentine drive belt.',
+            },
+            {
+                'id': 'p3',
+                'left': 'Engine misfires and rough idling',
+                'right': 'Worn spark plugs or clogged fuel injector.',
+            },
+            {
+                'id': 'p4',
+                'left': 'Slipping clutch during acceleration',
+                'right': 'Worn friction disc or oil contamination on the flywheel.',
+            },
+        ],
+        'explanation': 'Asociar síntomas con causas raíz en inglés es clave para redactar órdenes de diagnóstico y reportes de falla.',
+    },
+    {
+        'id': 'mt-mec-adv-1',
+        'program': 'mecanica',
+        'level': 'advanced',
+        'subtype': 'matching',
+        'title': 'Emparejamiento: Conceptos Avanzados de Mecánica Industrial',
+        'grammar_topic': 'Ingeniería de Mantenimiento y Confiabilidad',
+        'instruction': 'Relaciona cada concepto mecánico avanzado con su definición operacional.',
+        'pairs': [
+            {
+                'id': 'p1',
+                'left': 'Predictive Maintenance (PdM)',
+                'right': 'Uses vibration, thermal, and oil sensors to anticipate failures before breakdown.',
+            },
+            {
+                'id': 'p2',
+                'left': 'Hydraulic Cavitation',
+                'right': 'Formation and collapse of vapor bubbles inside a pump causing metal pitting.',
+            },
+            {
+                'id': 'p3',
+                'left': 'Torque Calibration',
+                'right': 'Periodic verification of tightening tools against traceable reference standards.',
+            },
+            {
+                'id': 'p4',
+                'left': 'Thermal Expansion Tolerance',
+                'right': 'Calculated clearance that prevents seizure when metal components heat up.',
+            },
+        ],
+        'explanation': 'En nivel avanzado (B2), la precisión terminológica distingue mantenimiento predictivo, fenómenos hidráulicos y tolerancias térmicas.',
+    },
+    {
+        'id': 'err-mec-basic-2',
+        'program': 'mecanica',
+        'level': 'basic',
+        'subtype': 'error_identification',
+        'title': 'Concordancia de Sujeto y Verbo en Diagnóstico',
+        'grammar_topic': 'Presente Simple (3.ª persona singular)',
+        'instruction': 'Identifica el error verbal en esta descripción del sistema de refrigeración.',
+        'sentence': 'The radiator fan cool the engine coolant when temperature rises.',
+        'error_segment': 'cool',
+        'options': [
+            'cools',
+            'cooling',
+            'cooled',
+            'to cool',
+        ],
+        'correct_option': 'cools',
+        'corrected_sentence': 'The radiator fan cools the engine coolant when temperature rises.',
+        'explanation': 'El sujeto "The radiator fan" es tercera persona singular (it), por lo que el verbo en presente simple lleva "-s": "cools".',
+    },
+    {
+        'id': 'err-mec-int-2',
+        'program': 'mecanica',
+        'level': 'intermediate',
+        'subtype': 'error_identification',
+        'title': 'Voz Pasiva en Cambio de Filtros',
+        'grammar_topic': 'Voz Pasiva en Mantenimiento Preventivo',
+        'instruction': 'Corrige la estructura de voz pasiva en esta especificación del manual de servicio.',
+        'sentence': 'The oil filter must be replace every 10,000 kilometers.',
+        'error_segment': 'be replace',
+        'options': [
+            'be replaced',
+            'be replacing',
+            'been replace',
+            'is replace',
+        ],
+        'correct_option': 'be replaced',
+        'corrected_sentence': 'The oil filter must be replaced every 10,000 kilometers.',
+        'explanation': 'La voz pasiva con modal sigue la regla: modal + be + participio pasado ("must be replaced").',
+    },
+
+    # ── Ejercicios ampliados ADSO (GRUPO 2.pdf) ──────────────────────────────
+    {
+        'id': 'mt-adso-adv-1',
+        'program': 'adso',
+        'level': 'advanced',
+        'subtype': 'matching',
+        'title': 'Emparejamiento Avanzado: Arquitectura Cloud y Seguridad',
+        'grammar_topic': 'Arquitectura DevOps y Seguridad (B2)',
+        'instruction': 'Empareja cada concepto avanzado de ingeniería de software con su función arquitectónica.',
+        'pairs': [
+            {
+                'id': 'p1',
+                'left': 'Secrets Management (Vault)',
+                'right': 'Centralizes encryption keys and credentials in memory without hardcoding them in repos.',
+            },
+            {
+                'id': 'p2',
+                'left': 'Reverse Proxy & WAF',
+                'right': 'Terminates TLS traffic, routes internal services, and filters malicious HTTP payloads.',
+            },
+            {
+                'id': 'p3',
+                'left': 'Database Migration',
+                'right': 'Applies versioned, repeatable schema changes safely across staging and production.',
+            },
+            {
+                'id': 'p4',
+                'left': 'Container Healthcheck',
+                'right': 'Probes service availability periodically so orchestrators can restart unhealthy nodes.',
+            },
+        ],
+        'explanation': 'Reconocer el rol de cada capa de infraestructura permite redactar documentos de arquitectura e incidentes en inglés técnico.',
+    },
+    {
+        'id': 'sb-adso-basic-3',
+        'program': 'adso',
+        'level': 'basic',
+        'subtype': 'sentence_building',
+        'title': 'Control de Versiones Diario (Sentence Building)',
+        'grammar_topic': 'Presente Simple + Vocabulario Git',
+        'instruction': 'Organiza la frase para describir una buena práctica diaria con Git.',
+        'tokens': ['every', 'commits', 'changes', 'developer', 'The', 'afternoon.', 'code'],
+        'correct_sentence': 'The developer commits code changes every afternoon.',
+        'explanation': 'Orden estándar SVO + complemento de tiempo: "The developer" (S) + "commits" (V) + "code changes" (O) + "every afternoon" (T).',
+    },
+
+    # ── Ejercicios Multimedia (Producción Multimedia) ────────────────────────
+    {
+        'id': 'sb-multi-basic-1',
+        'program': 'multimedia',
+        'level': 'basic',
+        'subtype': 'sentence_building',
+        'title': 'Edición de Capas Vectoriales (Sentence Building)',
+        'grammar_topic': 'Presente Simple Técnico',
+        'instruction': 'Ordena las palabras para describir una tarea básica de diseño gráfico.',
+        'tokens': ['layers', 'the', 'organizes', 'timeline.', 'in', 'designer', 'The'],
+        'correct_sentence': 'The designer organizes layers in the timeline.',
+        'explanation': 'En presente simple con sujeto singular ("The designer"), el verbo toma "-s" ("organizes") seguido del objeto directo ("layers").',
+    },
+    {
+        'id': 'mt-multi-int-1',
+        'program': 'multimedia',
+        'level': 'intermediate',
+        'subtype': 'matching',
+        'title': 'Emparejamiento: Producción Audiovisual y Diseño',
+        'grammar_topic': 'Vocabulario Multimedia en Contexto',
+        'instruction': 'Relaciona cada concepto de producción multimedia con su función práctica.',
+        'pairs': [
+            {
+                'id': 'p1',
+                'left': 'Keyframe',
+                'right': 'Defines the start or end point of a smooth motion or opacity transition.',
+            },
+            {
+                'id': 'p2',
+                'left': 'Vector Graphic (SVG)',
+                'right': 'Scales infinitely without losing sharpness because it uses mathematical paths.',
+            },
+            {
+                'id': 'p3',
+                'left': 'Storyboard',
+                'right': 'Plans camera shots, dialogue, and scene sequence visually before filming.',
+            },
+            {
+                'id': 'p4',
+                'left': 'Color Grading',
+                'right': 'Adjusts exposure, contrast, and color tones to create a consistent visual mood.',
+            },
+        ],
+        'explanation': 'Dominar esta terminología en inglés facilita el uso de software profesional de edición, animación y postproducción.',
+    },
+    {
+        'id': 'err-multi-int-1',
+        'program': 'multimedia',
+        'level': 'intermediate',
+        'subtype': 'error_identification',
+        'title': 'Voz Pasiva en Renderizado de Video',
+        'grammar_topic': 'Voz Pasiva en Flujo de Exportación',
+        'instruction': 'Detecta el error en la oración sobre exportación de video en alta definición.',
+        'sentence': 'The final promotional video was render in 4K resolution overnight.',
+        'error_segment': 'was render',
+        'options': [
+            'was rendered',
+            'was rendering',
+            'were render',
+            'is render',
+        ],
+        'correct_option': 'was rendered',
+        'corrected_sentence': 'The final promotional video was rendered in 4K resolution overnight.',
+        'explanation': 'La voz pasiva en pasado requiere "was/were + participio pasado" ("was rendered").',
+    },
 ]
 
 
@@ -782,6 +1062,45 @@ READING_PASSAGES: List[Dict[str, Any]] = [
             },
         ],
     },
+    {
+        'id': 'rd-multi-int-1',
+        'program': 'multimedia',
+        'level': 'intermediate',
+        'title': 'Audio-Video Sync & 4K Export Workflow',
+        'scenario_badge': 'Producción Audiovisual',
+        'passage': (
+            "Before exporting the institutional promotional video in 4K resolution, the multimedia producer "
+            "verifies that all vector logos are placed on separate layers and that voice-over audio tracks "
+            "are synchronized with the timeline keyframes. Bilingual subtitles are added in SRT format so "
+            "every SENA learner can follow the technical instructions clearly."
+        ),
+        'questions': [
+            {
+                'id': 'q1',
+                'question': 'What must be verified before exporting the video in 4K?',
+                'options': [
+                    'Vector logos on separate layers and audio synchronized with timeline keyframes.',
+                    'Engine oil pressure and brake pad thickness.',
+                    'Database primary keys and firewall ports.',
+                    'Only the background music volume.',
+                ],
+                'correct_index': 0,
+                'explanation': 'El texto especifica verificar logos vectoriales en capas separadas y la sincronización del audio con los keyframes.',
+            },
+            {
+                'id': 'q2',
+                'question': 'Why are bilingual subtitles added in SRT format?',
+                'options': [
+                    'So every SENA learner can follow the technical instructions clearly.',
+                    'To reduce the video frame rate to 12 fps.',
+                    'To convert vector files into raster bitmaps.',
+                    'To disable audio playback during rendering.',
+                ],
+                'correct_index': 0,
+                'explanation': 'Los subtítulos bilingües garantizan accesibilidad y comprensión clara de las instrucciones técnicas.',
+            },
+        ],
+    },
 ]
 
 
@@ -1096,6 +1415,97 @@ WRITING_PROMPTS: List[Dict[str, Any]] = [
             "If a CNC spindle bearing overheated during a production shift, I would halt the machine immediately, "
             "verify shaft alignment, and schedule a controlled replacement before severe damage occurred. "
             "Therefore, the plant would avoid costly unplanned downtime."
+        ),
+    },
+    {
+        'id': 'wr-mec-int-2',
+        'program': 'mecanica',
+        'level': 'intermediate',
+        'title': 'Reporte Práctico de Falla de Vehículo (Guided Writing)',
+        'grammar_focus': 'Diagnóstico técnico en contexto + Voz pasiva + Recomendación con should/must',
+        'scenario': (
+            'Un cliente ingresa un vehículo al taller con sobrecalentamiento y ruido metálico al frenar. '
+            'Redacta un breve informe de diagnóstico en inglés explicando qué componentes fueron inspeccionados '
+            'y qué acciones correctivas se deben realizar.'
+        ),
+        'instructions': [
+            'Escribe entre 45 y 110 palabras en inglés.',
+            'Incluye al menos 1 oración en Voz Pasiva ("were inspected", "was replaced", "is checked").',
+            'Usa al menos 1 modal de recomendación/obligación ("should", "must").',
+            'Menciona vocabulario de fallas de vehículo (brake pads, coolant, radiator, thermostat, oil, engine).',
+        ],
+        'min_words': 40,
+        'max_words': 150,
+        'required_groups': [
+            {
+                'id': 'passive_voice',
+                'label': 'Voz pasiva de inspección/reparación (was/were/is/are + participio)',
+                'min_matches': 1,
+                'patterns': [
+                    r'\b(?:is|are|was|were)\s+(?:carefully\s+)?(?:inspected|checked|replaced|tested|flushed|measured|repaired|cleaned)\b',
+                ],
+            },
+            {
+                'id': 'modal_action',
+                'label': 'Modal de acción correctiva (must / should)',
+                'min_matches': 1,
+                'patterns': [r'\bmust\b', r'\bshould\b'],
+            },
+            {
+                'id': 'vehicle_fault_vocab',
+                'label': 'Vocabulario de fallas de vehículo (brake, coolant, radiator, engine, thermostat, rotor, oil)',
+                'min_matches': 3,
+                'patterns': [
+                    r'\bbrakes?\b', r'\bpads?\b', r'\bcoolant\b', r'\bradiator\b',
+                    r'\bengine\b', r'\bthermostat\b', r'\boverheat\w*\b', r'\boil\b',
+                ],
+            },
+        ],
+        'model_answer': (
+            "During the workshop inspection, the cooling system and front brake pads were checked carefully. "
+            "A small leak was found in the radiator hose, and the brake pads are severely worn. "
+            "The technician must replace the brake pads and flush the old coolant immediately. "
+            "After reassembly, the engine temperature should be tested to ensure safe driving."
+        ),
+    },
+    {
+        'id': 'wr-multi-basic-1',
+        'program': 'multimedia',
+        'level': 'basic',
+        'title': 'Flujo de Trabajo en Edición Multimedia (Guided Writing)',
+        'grammar_focus': 'Presente Simple + Adverbios de frecuencia + Vocabulario Multimedia',
+        'scenario': (
+            'Describe tu rutina de producción digital en un proyecto multimedia SENA (organización de archivos, '
+            'edición en línea de tiempo y exportación final).'
+        ),
+        'instructions': [
+            'Escribe entre 35 y 90 palabras en inglés.',
+            'Incluye al menos 2 adverbios de frecuencia (always, usually, sometimes, daily).',
+            'Usa vocabulario multimedia (timeline, layer, vector, audio, video, render, resolution, subtitle).',
+        ],
+        'min_words': 30,
+        'max_words': 120,
+        'required_groups': [
+            {
+                'id': 'freq_adverbs',
+                'label': 'Adverbios de frecuencia (always / usually / sometimes / daily)',
+                'min_matches': 2,
+                'patterns': [r'\balways\b', r'\busually\b', r'\bsometimes\b', r'\bdaily\b', r'\bregularly\b'],
+            },
+            {
+                'id': 'multi_vocab',
+                'label': 'Vocabulario multimedia (timeline, layer, vector, audio, video, render, resolution, subtitle)',
+                'min_matches': 3,
+                'patterns': [
+                    r'\btimeline\b', r'\blayers?\b', r'\bvector\w*\b', r'\baudio\b',
+                    r'\bvideo\b', r'\brender\w*\b', r'\bresolution\b', r'\bsubtitles?\b', r'\bkeyframe\w*\b',
+                ],
+            },
+        ],
+        'model_answer': (
+            "I always organize my video clips and audio tracks before starting a new multimedia project. "
+            "I usually edit vector icons on separate layers and place keyframes on the timeline. "
+            "Sometimes I add bilingual subtitles to improve accessibility, and I always check the final resolution before rendering."
         ),
     },
 ]

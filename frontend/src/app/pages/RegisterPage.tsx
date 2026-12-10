@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Eye,
   EyeOff,
@@ -100,8 +100,15 @@ function getProgramIcon(program: string) {
 
 export function RegisterPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { updateUser } = useAuth();
   const toast = useToast();
+
+  // Al finalizar el registro/verificación, dirigir siempre al panel principal (nunca abrir el examen automáticamente)
+  const rawNext = (searchParams.get("next") || "").trim();
+  const postRegisterPath = ["/dashboard", "/practice", "/dictionary"].includes(rawNext)
+    ? rawNext
+    : "/dashboard";
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -725,11 +732,11 @@ export function RegisterPage() {
         return;
       }
 
-      // CASO 2: EXACTAMENTE 1 FICHA -> Redirección directa al Dashboard
+      // CASO 2: EXACTAMENTE 1 FICHA -> Redirección directa al destino (evaluación o dashboard)
       if (programs.length === 1) {
         sessionStorage.setItem("userProgram", programs[0]);
         localStorage.setItem("userProgram", programs[0]);
-        navigate("/dashboard", { replace: true });
+        navigate(postRegisterPath, { replace: true });
         return;
       }
 
@@ -754,7 +761,7 @@ export function RegisterPage() {
       updateUser({ ...authenticatedUser, program: selectedProgram });
     }
     setShowFichaModal(false);
-    navigate("/dashboard", { replace: true });
+    navigate(postRegisterPath, { replace: true });
   };
 
   // ── Vinculación inicial de ficha y programa ───────────────────────────────
@@ -778,7 +785,7 @@ export function RegisterPage() {
       sessionStorage.setItem("userProgram", fullProg);
       toast.success("Ficha y programa vinculados correctamente.", "Formación Actualizada");
       setShowManualFichaModal(false);
-      navigate("/dashboard");
+      navigate(postRegisterPath, { replace: true });
     } catch (err: any) {
       const msg = err?.message || "No se pudo vincular la ficha.";
       setManualEnrollError(msg);
@@ -931,7 +938,7 @@ export function RegisterPage() {
                       <CreditCard className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" strokeWidth={1.8} />
                       <input
                         type="text"
-                        placeholder="1020304050"
+                        placeholder="Ej. 1000000000"
                         required
                         value={formData.docNum}
                         onChange={(e) => handleDocNumChange(e.target.value)}
@@ -1005,7 +1012,7 @@ export function RegisterPage() {
                       <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" strokeWidth={1.8} />
                       <input
                         type="text"
-                        placeholder="Juan David"
+                        placeholder="Ingresa tus nombres"
                         required
                         maxLength={45}
                         value={formData.firstName}
@@ -1028,7 +1035,7 @@ export function RegisterPage() {
                       <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" strokeWidth={1.8} />
                       <input
                         type="text"
-                        placeholder="Hormaza Miranda"
+                        placeholder="Ingresa tus apellidos"
                         required
                         maxLength={45}
                         value={formData.lastName}
@@ -1053,7 +1060,7 @@ export function RegisterPage() {
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" strokeWidth={1.8} />
                     <input
                       type="email"
-                      placeholder="tu@correo.com"
+                      placeholder="correo@ejemplo.com"
                       required
                       autoComplete="email"
                       value={formData.email}
@@ -1116,7 +1123,7 @@ export function RegisterPage() {
                       <input
                         type="tel"
                         inputMode="numeric"
-                        placeholder="300 123 4567"
+                        placeholder="Ingresa tu número de celular"
                         required
                         value={formData.phoneNum}
                         onChange={(e) => handlePhoneChange(e.target.value)}
@@ -1567,7 +1574,7 @@ export function RegisterPage() {
                       setManualFichaInput(e.target.value.replace(/\D/g, ""));
                       setManualEnrollError("");
                     }}
-                    placeholder="Número de ficha (ej. 2670142)"
+                    placeholder="Ingresa tu número de ficha"
                     className="w-full h-10 px-3 py-2 bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#39A900] focus:border-transparent text-sm shadow-sm"
                   />
                 </div>
@@ -1592,7 +1599,7 @@ export function RegisterPage() {
 
                 <button
                   type="button"
-                  onClick={() => navigate("/dashboard")}
+                  onClick={() => navigate(postRegisterPath, { replace: true })}
                   className="w-full py-2 text-xs text-slate-500 hover:text-slate-800 font-medium transition-colors text-center cursor-pointer"
                 >
                   Continuar al panel y configurar más tarde

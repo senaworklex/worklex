@@ -30,9 +30,9 @@ PROGRAM_NAMES = {
 
 # Palabras clave (sin tildes, en minúscula) que identifican cada programa en textos libres
 _KEYWORDS = {
-    PROGRAM_ADSO: ('adso', 'software', 'analisis y desarrollo', '2670142'),
-    PROGRAM_MECANICA: ('mecanica', 'mecanic', '3520681'),
-    PROGRAM_MULTIMEDIA: ('multimedia', 'multi', '2554901'),
+    PROGRAM_ADSO: ('adso', 'software', 'analisis y desarrollo', 'programacion', 'analitica de datos', 'sistemas', '2670142'),
+    PROGRAM_MECANICA: ('mecanica', 'mecanic', 'automotriz', 'taller', 'mantenimiento industrial', '3520681'),
+    PROGRAM_MULTIMEDIA: ('multimedia', 'multi', 'audiovisual', 'animacion', 'diseno grafico', '2554901'),
 }
 
 # Variantes (con y sin tilde) buscadas con icontains sobre la columna `program` de la BD

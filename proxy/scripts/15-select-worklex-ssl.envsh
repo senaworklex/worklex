@@ -1,0 +1,25 @@
+#!/bin/sh
+# Ejecutado por /docker-entrypoint.sh antes de 20-envsubst-on-templates.sh.
+# Selecciona automáticamente los certificados Let's Encrypt si existen o el certificado
+# autofirmado generado por 10-generate-certificate.sh para evitar caídas en el primer arranque.
+
+DOMAIN="${LETSENCRYPT_DOMAIN:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}"
+LE_CERT="/etc/letsencrypt/live/${DOMAIN}/fullchain.pem"
+LE_KEY="/etc/letsencrypt/live/${DOMAIN}/privkey.pem"
+
+if [ -s "${LE_CERT}" ] && [ -s "${LE_KEY}" ]; then
+  export WORKLEX_SSL_CERT="${LE_CERT}"
+  export WORKLEX_SSL_KEY="${LE_KEY}"
+else
+  export WORKLEX_SSL_CERT="/etc/nginx/conf/server.crt"
+  export WORKLEX_SSL_KEY="/etc/nginx/conf/server.key"
+fi
+
+case "${PROXY_FORCE_HTTPS:-false}" in
+  true|TRUE|1|on|ON|yes|YES)
+    export WORKLEX_FORCE_HTTPS="on"
+    ;;
+  *)
+    export WORKLEX_FORCE_HTTPS="off"
+    ;;
+esac

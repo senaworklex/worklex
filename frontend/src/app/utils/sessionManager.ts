@@ -1,14 +1,14 @@
 /**
  * Política de sesión de Worklex (SENA).
  * - Todo el estado de sesión vive en `sessionStorage` (se destruye al cerrar pestaña/ventana/incógnito).
- * - Auto-logout tras 15 minutos sin actividad (`last_activity_time`).
+ * - Auto-logout ampliado tras 45 minutos sin actividad (`last_activity_time`) para evitar pérdida de progreso en estudio/evaluaciones.
  * - Rechazo inmediato de tokens JWT cuyo campo `exp` ya venció.
  *
  * Este módulo NO depende de otros módulos de la app para evitar importaciones circulares.
  */
 
-export const SESSION_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutos
-export const SESSION_WARNING_MS = 2 * 60 * 1000; // aviso 2 minutos antes
+export const SESSION_IDLE_TIMEOUT_MS = 45 * 60 * 1000; // 45 minutos
+export const SESSION_WARNING_MS = 5 * 60 * 1000; // aviso 5 minutos antes
 export const LAST_ACTIVITY_KEY = 'last_activity_time';
 
 export const IDLE_LOGOUT_MESSAGE = 'Tu sesión expiró por inactividad por motivos de seguridad.';

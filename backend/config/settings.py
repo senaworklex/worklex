@@ -77,26 +77,38 @@ print(
     f"(DB: {DB_NAME}, Usuario: {DB_USER}, SecretSource: {get_secret_source()})"
 )
 
-# ── Correo Institucional y APIs HTTPS (Secretos desde Vault) ──────────────────
-EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
-EMAIL_HOST = os.environ.get('EMAIL_HOST', 'smtp-relay.brevo.com')
-EMAIL_PORT = int(os.environ.get('EMAIL_PORT', 2525))
-EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', default=True)
-EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', 'sworklex@gmail.com')
-EMAIL_HOST_PASSWORD = get_secret('EMAIL_HOST_PASSWORD', default='')
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'WorkLex SENA <sworklex@gmail.com>')
-EMAIL_TIMEOUT = int(os.environ.get('EMAIL_TIMEOUT', 10))
-DEFAULT_REPLY_TO_EMAIL = os.environ.get('DEFAULT_REPLY_TO_EMAIL', 'sworklex@gmail.com')
+# ── Correo Institucional y APIs HTTPS (Secretos desde Vault o .env sin vacíos) ─
+def _mail_int(key: str, default: int) -> int:
+    raw = get_secret(key, default='')
+    try:
+        return int(raw) if raw else default
+    except (ValueError, TypeError):
+        return default
+
+
+EMAIL_BACKEND = get_secret('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
+EMAIL_HOST = get_secret('EMAIL_HOST', default='smtp-relay.brevo.com')
+EMAIL_PORT = _mail_int('EMAIL_PORT', 2525)
+EMAIL_USE_SSL = _env_bool('EMAIL_USE_SSL', default=(EMAIL_PORT == 465))
+EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', default=(not EMAIL_USE_SSL))
+# Django SMTPBackend prohíbe EMAIL_USE_TLS=True y EMAIL_USE_SSL=True simultáneamente
+if EMAIL_USE_SSL and EMAIL_USE_TLS:
+    EMAIL_USE_TLS = False
+EMAIL_HOST_USER = get_secret('EMAIL_HOST_USER', default='sworklex@gmail.com')
+EMAIL_HOST_PASSWORD = get_secret('EMAIL_HOST_PASSWORD', 'SMTP_PASSWORD', default='')
+DEFAULT_FROM_EMAIL = get_secret('DEFAULT_FROM_EMAIL', default=f'WorkLex SENA <{EMAIL_HOST_USER}>')
+EMAIL_TIMEOUT = _mail_int('EMAIL_TIMEOUT', 10)
+DEFAULT_REPLY_TO_EMAIL = get_secret('DEFAULT_REPLY_TO_EMAIL', default=EMAIL_HOST_USER)
 
 RESEND_API_KEY = get_secret('RESEND_API_KEY', default='')
-RESEND_FROM_EMAIL = os.environ.get('RESEND_FROM_EMAIL', 'WorkLex SENA <onboarding@resend.dev>')
+RESEND_FROM_EMAIL = get_secret('RESEND_FROM_EMAIL', default='WorkLex SENA <onboarding@resend.dev>')
 BREVO_API_KEY = get_secret('BREVO_API_KEY', default='')
-BREVO_SENDER_EMAIL = os.environ.get('BREVO_SENDER_EMAIL', 'sworklex@gmail.com')
-BREVO_SENDER_NAME = os.environ.get('BREVO_SENDER_NAME', 'WorkLex SENA')
+BREVO_SENDER_EMAIL = get_secret('BREVO_SENDER_EMAIL', default=EMAIL_HOST_USER)
+BREVO_SENDER_NAME = get_secret('BREVO_SENDER_NAME', default='WorkLex SENA')
 SENDGRID_API_KEY = get_secret('SENDGRID_API_KEY', default='')
-SENDGRID_FROM_EMAIL = os.environ.get(
+SENDGRID_FROM_EMAIL = get_secret(
     'SENDGRID_FROM_EMAIL',
-    f'no-reply@{DOMAIN_NAME}' if DOMAIN_NAME else '',
+    default=f'no-reply@{DOMAIN_NAME}' if DOMAIN_NAME else EMAIL_HOST_USER,
 )
 DEV_RETURN_OTP = _env_bool('DEV_RETURN_OTP', default=False) if DEBUG else False
 
@@ -115,36 +127,44 @@ SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 USE_X_FORWARDED_HOST = True
 USE_X_FORWARDED_PORT = True
 
+_LOCAL_DEV_ORIGINS = [
+    'http://localhost',
+    'http://127.0.0.1',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+]
+CORS_ALLOW_LOCAL_DEV_ORIGINS = _env_bool('CORS_ALLOW_LOCAL_DEV_ORIGINS', default=True)
+
+
+def _merge_unique_origins(*groups: list[str]) -> list[str]:
+    merged: list[str] = []
+    seen: set[str] = set()
+    for group in groups:
+        for origin in group:
+            clean = (origin or '').strip().rstrip('/')
+            if clean and clean not in seen:
+                seen.add(clean)
+                merged.append(clean)
+    return merged
+
+
+_domain_origins = [f'https://{DOMAIN_NAME}', f'http://{DOMAIN_NAME}'] if DOMAIN_NAME else []
+
 _env_csrf_origins = _parse_csv_env('CSRF_TRUSTED_ORIGINS')
-if _env_csrf_origins:
-    CSRF_TRUSTED_ORIGINS = _env_csrf_origins
-else:
-    CSRF_TRUSTED_ORIGINS = []
-    if DOMAIN_NAME:
-        CSRF_TRUSTED_ORIGINS.append(f'https://{DOMAIN_NAME}')
-    if DEBUG:
-        CSRF_TRUSTED_ORIGINS.extend([
-            'http://localhost',
-            'http://localhost:5173',
-            'http://localhost:8000',
-            'http://127.0.0.1',
-            'http://127.0.0.1:5173',
-            'http://127.0.0.1:8000',
-        ])
+CSRF_TRUSTED_ORIGINS = _merge_unique_origins(
+    _env_csrf_origins,
+    _domain_origins,
+    _LOCAL_DEV_ORIGINS if (CORS_ALLOW_LOCAL_DEV_ORIGINS or DEBUG) else [],
+    ['http://localhost:8000', 'http://127.0.0.1:8000'] if DEBUG else [],
+)
 
 _env_cors_origins = _parse_csv_env('CORS_ALLOWED_ORIGINS')
-if _env_cors_origins:
-    CORS_ALLOWED_ORIGINS = _env_cors_origins
-else:
-    CORS_ALLOWED_ORIGINS = []
-    if DOMAIN_NAME:
-        CORS_ALLOWED_ORIGINS.append(f'https://{DOMAIN_NAME}')
-    if DEBUG:
-        CORS_ALLOWED_ORIGINS.extend([
-            'http://localhost:5173',
-            'http://localhost:3000',
-            'http://127.0.0.1:5173',
-        ])
+CORS_ALLOWED_ORIGINS = _merge_unique_origins(
+    _env_cors_origins,
+    _domain_origins,
+    _LOCAL_DEV_ORIGINS if (CORS_ALLOW_LOCAL_DEV_ORIGINS or DEBUG) else [],
+    ['http://localhost:3000'] if DEBUG else [],
+)
 
 CORS_ALLOW_ALL_ORIGINS = _env_bool('CORS_ALLOW_ALL_ORIGINS', default=False) if DEBUG else False
 
@@ -211,16 +231,37 @@ MIDDLEWARE = [
 ]
 
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_METHODS = [
+    'DELETE',
+    'GET',
+    'HEAD',
+    'OPTIONS',
+    'PATCH',
+    'POST',
+    'PUT',
+]
 CORS_ALLOW_HEADERS = [
     'accept',
     'accept-encoding',
     'authorization',
+    'cache-control',
     'content-type',
     'dnt',
+    'if-none-match',
     'origin',
+    'pragma',
+    'range',
     'user-agent',
     'x-csrftoken',
     'x-requested-with',
+]
+CORS_EXPOSE_HEADERS = [
+    'Accept-Ranges',
+    'Content-Length',
+    'Content-Range',
+    'ETag',
+    'X-Image-Optimized',
+    'X-Media-Fallback',
 ]
 
 ROOT_URLCONF = 'config.urls'

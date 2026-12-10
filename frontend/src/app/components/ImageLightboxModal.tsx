@@ -2,7 +2,7 @@
 import { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { X, Volume2 } from "lucide-react";
-import { playEnglishSpeech } from "../utils/speech";
+import { hasRealMinioAudio, resolveOptimizedImageUrl } from "../services/api";
 
 export interface LightboxDocItem {
   id?: string;
@@ -29,6 +29,7 @@ export function ImageLightboxModal({
   onClose: () => void;
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -60,7 +61,7 @@ export function ImageLightboxModal({
       ? item.imageUrl.replace(/^\/api\/media\/dictionary-images\//, "")
       : `${wordName.toLowerCase().replace(/\s+/g, "_")}.png`);
   const cleanImageKey = rawImage.replace(/^\/api\/media\/dictionary-images\//, "");
-  const imageSrc = `/api/media/dictionary-images/${cleanImageKey}`;
+  const imageSrc = resolveOptimizedImageUrl(`/api/media/dictionary-images/${cleanImageKey}`, 1280, 84);
 
   const rawAudio =
     item.audio ||
@@ -70,19 +71,23 @@ export function ImageLightboxModal({
   const cleanAudioKey = rawAudio.replace(/^\/api\/media\/dictionary-audios\//, "");
   const audioUrl = `/api/media/dictionary-audios/${cleanAudioKey}`;
 
-  const handlePlayAudio = () => {
+  const handlePlayAudio = async () => {
+    setAudioNotice(null);
+    if (!(await hasRealMinioAudio(audioUrl))) {
+      setAudioNotice("Audio no disponible en el diccionario.");
+      return;
+    }
     setIsPlaying(true);
     const audio = new Audio(audioUrl);
     audio.onended = () => setIsPlaying(false);
-    const fallbackTTS = () => {
-      playEnglishSpeech(wordName, {
-        rate: 0.85,
-        onEnd: () => setIsPlaying(false),
-        onError: () => setIsPlaying(false),
-      });
+    audio.onerror = () => {
+      setIsPlaying(false);
+      setAudioNotice("No se pudo cargar el audio.");
     };
-    audio.onerror = fallbackTTS;
-    audio.play().catch(fallbackTTS);
+    audio.play().catch(() => {
+      setIsPlaying(false);
+      setAudioNotice("No se pudo reproducir el audio.");
+    });
   };
 
   return (
@@ -136,6 +141,9 @@ export function ImageLightboxModal({
               <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-2xl line-clamp-2">
                 {item.definition}
               </p>
+            )}
+            {audioNotice && (
+              <p className="text-xs text-amber-300 font-medium">{audioNotice}</p>
             )}
           </div>
 

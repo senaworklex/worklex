@@ -1,94 +1,50 @@
 /**
- * Utilidad unificada de Text-to-Speech (TTS) en inglés para Worklex SENA.
- * Garantiza que se seleccione una voz nativa en inglés (en-US, en-GB, etc.),
- * evitando que los sintetizadores del navegador recurran a voces locales en español.
+ * Reproductor exclusivo de audios reales almacenados en MinIO para WorkLex SENA.
+ * No utiliza síntesis de voz robótica (Web Speech TTS) ni servicios externos de TTS.
  */
 
-let cachedVoices: SpeechSynthesisVoice[] = [];
+import { hasRealMinioAudio, resolveMediaUrl } from "../services/api";
 
-function loadVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    return [];
-  }
-  const voices = window.speechSynthesis.getVoices();
-  if (voices && voices.length > 0) {
-    cachedVoices = voices;
-  }
-  return cachedVoices;
-}
-
-if (typeof window !== "undefined" && "speechSynthesis" in window) {
-  loadVoices();
-  window.speechSynthesis.onvoiceschanged = () => {
-    loadVoices();
-  };
-}
-
-export function getEnglishVoice(): SpeechSynthesisVoice | null {
-  const voices = cachedVoices.length > 0 ? cachedVoices : loadVoices();
-  if (!voices || voices.length === 0) return null;
-
-  // 1. Preferir voz nativa/natural en-US de alta fidelidad
-  const naturalUs = voices.find((v) => {
-    const lang = v.lang.toLowerCase();
-    const isUs = lang === "en-us" || lang === "en_us";
-    const name = v.name.toLowerCase();
-    return isUs && (name.includes("natural") || name.includes("google") || name.includes("samantha") || name.includes("zira") || name.includes("jenny") || name.includes("guy"));
-  });
-  if (naturalUs) return naturalUs;
-
-  // 2. Cualquier voz en-US
-  const enUs = voices.find((v) => {
-    const lang = v.lang.toLowerCase();
-    return lang === "en-us" || lang === "en_us";
-  });
-  if (enUs) return enUs;
-
-  // 3. Cualquier voz en inglés (en-GB, en-AU, en-CA, etc.)
-  const anyEnglish = voices.find((v) => v.lang.toLowerCase().startsWith("en"));
-  if (anyEnglish) return anyEnglish;
-
-  return null;
-}
-
-export interface PlayEnglishSpeechOptions {
-  rate?: number;
-  pitch?: number;
-  volume?: number;
+export interface PlayMinioAudioOptions {
   onStart?: () => void;
   onEnd?: () => void;
-  onError?: (err: any) => void;
+  onUnavailable?: (reason: string) => void;
+  onError?: (err: unknown) => void;
 }
 
-export function playEnglishSpeech(
-  text: string,
-  options?: PlayEnglishSpeechOptions
-): void {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    options?.onError?.(new Error("SpeechSynthesis no está soportado en este navegador."));
-    return;
+export async function playMinioAudioOnly(
+  rawAudioKeyOrUrl: string | undefined,
+  options?: PlayMinioAudioOptions
+): Promise<HTMLAudioElement | null> {
+  const resolved = rawAudioKeyOrUrl
+    ? resolveMediaUrl(rawAudioKeyOrUrl, "dictionary-audios")
+    : "";
+
+  if (!resolved) {
+    options?.onUnavailable?.("Este término aún no tiene audio cargado en el diccionario.");
+    return null;
+  }
+
+  const available = await hasRealMinioAudio(resolved);
+  if (!available) {
+    options?.onUnavailable?.("Este término aún no tiene audio cargado en el diccionario.");
+    return null;
   }
 
   try {
-    window.speechSynthesis.cancel();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "en-US";
-    utterance.rate = options?.rate ?? 0.88;
-    utterance.pitch = options?.pitch ?? 1.0;
-    utterance.volume = options?.volume ?? 1.0;
-
-    const voice = getEnglishVoice();
-    if (voice) {
-      utterance.voice = voice;
-    }
-
-    if (options?.onStart) utterance.onstart = options.onStart;
-    if (options?.onEnd) utterance.onend = options.onEnd;
-    if (options?.onError) utterance.onerror = options.onError;
-
-    window.speechSynthesis.speak(utterance);
+    const audio = new Audio(resolved);
+    audio.loop = false;
+    audio.onended = () => options?.onEnd?.();
+    audio.onerror = (err) => {
+      options?.onError?.(err);
+      options?.onUnavailable?.("No se pudo reproducir el audio desde el servidor.");
+    };
+    options?.onStart?.();
+    await audio.play();
+    return audio;
   } catch (err) {
     options?.onError?.(err);
+    options?.onUnavailable?.("No se pudo reproducir el audio desde el servidor.");
+    return null;
   }
 }

@@ -32,7 +32,6 @@ import {
 } from "recharts";
 import { resolveMediaUrl } from "../services/api";
 import { ImageLightboxModal, LightboxDocItem } from "../components/ImageLightboxModal";
-import { playEnglishSpeech } from "../utils/speech";
 import { BrandLogo } from "../components/BrandLogo";
 import { IconSettings, IconCode, IconMovie, IconVolume, IconPlayerPause } from "@tabler/icons-react";
 
@@ -451,36 +450,36 @@ function VocabCard({
         vocabAudioRef.current.currentTime = 0;
         vocabAudioRef.current = null;
       }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
       setIsPlayingAudio(false);
       return;
     }
 
-    const fallbackTTS = () => {
-      playEnglishSpeech(wordName, {
-        rate: 0.88,
-        onEnd: () => setIsPlayingAudio(false),
-        onError: () => setIsPlayingAudio(false),
-      });
-      setIsPlayingAudio(true);
-    };
-
-    setIsPlayingAudio(true);
     const rawAudio = doc.audio || (doc.audioUrl ? doc.audioUrl.replace(/^\/api\/media\/dictionary-audios\//, '') : `${wordName.toLowerCase().replace(/\s+/g, '_')}.mp3`);
     const cleanAudioKey = rawAudio.replace(/^\/api\/media\/dictionary-audios\//, '');
     const audioUrl = `/api/media/dictionary-audios/${cleanAudioKey}`;
 
-    const audio = new Audio(audioUrl);
-    audio.loop = false;
-    vocabAudioRef.current = audio;
-    audio.onended = () => {
-      vocabAudioRef.current = null;
-      setIsPlayingAudio(false);
-    };
-    audio.onerror = fallbackTTS;
-    audio.play().catch(fallbackTTS);
+    api.hasRealMinioAudio(audioUrl).then((exists) => {
+      if (!exists) {
+        setIsPlayingAudio(false);
+        return;
+      }
+      setIsPlayingAudio(true);
+      const audio = new Audio(audioUrl);
+      audio.loop = false;
+      vocabAudioRef.current = audio;
+      audio.onended = () => {
+        vocabAudioRef.current = null;
+        setIsPlayingAudio(false);
+      };
+      audio.onerror = () => {
+        vocabAudioRef.current = null;
+        setIsPlayingAudio(false);
+      };
+      audio.play().catch(() => {
+        vocabAudioRef.current = null;
+        setIsPlayingAudio(false);
+      });
+    });
   };
 
   const isAdmin = userRole === "admin" || userRole === "superadmin";
@@ -492,7 +491,7 @@ function VocabCard({
         <div className="w-full h-44 bg-slate-50 rounded-t-xl overflow-hidden relative border-b border-slate-100 flex items-center justify-center">
           {!imgError && imageSrc ? (
             <img
-              src={imageSrc}
+              src={api.resolveOptimizedImageUrl(imageSrc, 480)}
               alt={wordName}
               loading="lazy"
               decoding="async"
@@ -2995,8 +2994,8 @@ export default function AdminDashboard({ initialTab }: AdminDashboardProps = {})
                     </div>
                   </div>
 
-                  {/* Métricas Consolidadas Reales del Programa */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  {/* Métricas del Programa: Palabras, Imágenes y Audios */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
                       <span className="text-xs text-slate-500 font-medium block mb-1">Palabras</span>
                       <span className="text-2xl font-bold text-slate-900 font-mono">
@@ -3009,21 +3008,14 @@ export default function AdminDashboard({ initialTab }: AdminDashboardProps = {})
                       <span className="text-2xl font-bold text-slate-900 font-mono">
                         {progImages}
                       </span>
-                      <span className="text-[10px] text-[#39A900] block mt-0.5 font-medium">Recursos Visuales</span>
+                      <span className="text-[10px] text-[#39A900] block mt-0.5 font-medium">Imágenes técnicas</span>
                     </div>
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
                       <span className="text-xs text-slate-500 font-medium block mb-1">Audios</span>
                       <span className="text-2xl font-bold text-slate-900 font-mono">
                         {progAudios}
                       </span>
-                      <span className="text-[10px] text-[#39A900] block mt-0.5 font-medium">Pronunciación Nativa</span>
-                    </div>
-                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4">
-                      <span className="text-xs text-slate-500 font-medium block mb-1">Videos</span>
-                      <span className="text-2xl font-bold text-slate-900 font-mono">
-                        {progVideos}
-                      </span>
-                      <span className="text-[10px] text-slate-400 block mt-0.5 font-medium">Videoclips Técnicos</span>
+                      <span className="text-[10px] text-[#39A900] block mt-0.5 font-medium">Audios del diccionario</span>
                     </div>
                   </div>
 
@@ -4019,21 +4011,6 @@ export default function AdminDashboard({ initialTab }: AdminDashboardProps = {})
                       {filteredDocs.length}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDictModalTab("videos")}
-                    className={`pb-2.5 px-3 text-xs sm:text-sm font-semibold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-                      dictModalTab === "videos"
-                        ? "border-emerald-600 text-emerald-700"
-                        : "border-transparent text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <Video className="w-4 h-4" />
-                    <span>Videos del Programa (3)</span>
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono font-bold">
-                      {programVideos.length || 3}
-                    </span>
-                  </button>
                 </div>
 
                 {/* Filtros: Buscador en Vivo, Filtro por Competencia y Nivel CEFR (sólo en pestaña Vocabulario) */}
@@ -4154,36 +4131,7 @@ export default function AdminDashboard({ initialTab }: AdminDashboardProps = {})
                       </button>
                     </div>
                   )
-                ) : (
-                  /* Vista de Videos del Programa (3) */
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-6 max-w-6xl mx-auto py-2">
-                    {programVideos.map((vid) => (
-                      <div key={vid.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm flex flex-col justify-between hover:shadow-md transition-shadow">
-                        <div>
-                          <div className="relative aspect-video bg-slate-900 overflow-hidden">
-                            <video
-                              controls
-                              preload="metadata"
-                              className="w-full h-full object-cover"
-                              src={vid.url}
-                            />
-                            <span className="absolute top-2.5 right-2.5 bg-black/75 backdrop-blur-xs text-white text-[10px] font-mono font-bold px-2 py-0.5 rounded-md pointer-events-none">
-                              {vid.duration}
-                            </span>
-                          </div>
-                          <div className="p-4 space-y-2">
-                            <h4 className="font-bold text-slate-900 text-sm leading-snug">{vid.title}</h4>
-                            <p className="text-xs text-slate-500 leading-relaxed line-clamp-3">{vid.description}</p>
-                          </div>
-                        </div>
-                        <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                          <span>Programa: <strong className="text-slate-700">{getProgramTitle(undefined, selectedAdminProgram)}</strong></span>
-                          <span className="text-emerald-700 font-semibold font-mono">{vid.duration}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                ) : null}
               </div>
             </motion.div>
           </div>

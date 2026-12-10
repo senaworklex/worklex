@@ -49,6 +49,7 @@ class StorageService:
     _buckets_verified = set()
     _key_catalog = {}
     _resolved_keys_cache = {}
+    _bucket_keys_cache = {}  # bucket_name -> (expires_at_monotonic, set[str])
 
     # Buckets estándar del sistema WorkLex
     BUCKETS = getattr(settings, 'MINIO_BUCKETS', {
@@ -296,6 +297,7 @@ class StorageService:
                     raise
             # Invalidar caché de catálogo para que el nuevo archivo sea visible de inmediato
             cls._key_catalog.pop(bucket_name, None)
+            cls._bucket_keys_cache.pop(bucket_name, None)
             cls._resolved_keys_cache.pop((bucket_name, file_key.strip('/').lower()), None)
             logger.info(f"Archivo subido exitosamente a S3 ({bucket_name}/{file_key})")
             return cls.get_proxy_url(bucket_name, file_key)
@@ -398,6 +400,11 @@ class StorageService:
                         catalog[cls._normalize_key_component(real_key)] = real_key
                         if norm_stem not in catalog:
                             catalog[norm_stem] = real_key
+                        # También indexar la primera palabra cuando el archivo incluye descripción (ej. "API A system...mp3")
+                        first_token = obj_stem.replace('adso_', '').strip().split(' ')[0].strip('_-()')
+                        norm_first = cls._normalize_key_component(first_token)
+                        if norm_first and len(norm_first) >= 2 and f"first:{norm_first}" not in catalog:
+                            catalog[f"first:{norm_first}"] = real_key
 
                 cls._key_catalog[bucket_name] = catalog
 
@@ -422,6 +429,42 @@ class StorageService:
             if match_key:
                 cls._resolved_keys_cache[cache_key] = match_key
                 return match_key
+
+            # Prioridad 4: coincidencia por primera palabra del archivo (ej. "api.mp3" -> "API A system communication interface.mp3")
+            match_key = bucket_map.get(f"first:{req_norm_stem}")
+            if match_key:
+                cls._resolved_keys_cache[cache_key] = match_key
+                return match_key
+
+            # Prioridad 5: alias semánticos directos hacia archivos reales existentes en MinIO
+            stem_aliases = {
+                'condition': ('conditional',),
+                'asynchronous': ('async',),
+                'docker': ('containerization',),
+                'continuousintegration': ('cicd',),
+                'gitcommit': ('commit',),
+                'backup': ('backup', 'back_up'),
+                'callback': ('callback', 'call_back'),
+                'feature': ('features', 'feature'),
+                'features': ('feature', 'features'),
+                'scalability': ('scalabilitytesting',),
+                'code': ('codereview', 'script'),
+                'microservices': ('service',),
+                'vulnerability': ('security', 'firewall'),
+                'sqlquery': ('query', 'sql'),
+                'unit_testing': ('testing',),
+                'unittesting': ('testing',),
+            }
+            for alias in stem_aliases.get(req_norm_stem, ()):
+                alias_norm = cls._normalize_key_component(alias)
+                match_key = (
+                    bucket_map.get(f"{alias_norm}.{req_norm_ext}")
+                    or bucket_map.get(alias_norm)
+                    or bucket_map.get(f"first:{alias_norm}")
+                )
+                if match_key:
+                    cls._resolved_keys_cache[cache_key] = match_key
+                    return match_key
 
         except Exception as cat_err:
             logger.warning(f"No fue posible consultar catálogo de objetos en '{bucket_name}': {cat_err}")
@@ -486,11 +529,71 @@ class StorageService:
             clean_key = (file_key or '').strip('/')
             client.delete_object(Bucket=bucket_name, Key=clean_key)
             cls._key_catalog.pop(bucket_name, None)
+            cls._bucket_keys_cache.pop(bucket_name, None)
             cls._resolved_keys_cache.pop((bucket_name, clean_key.lower()), None)
             return True
         except Exception as e:
             logger.warning(f"Error al eliminar archivo '{file_key}' de '{bucket_name}': {e}")
             return False
+
+    @classmethod
+    def head_file(cls, bucket_name: str, file_key: str) -> Tuple[str, str, int, Optional[str]]:
+        """
+        Obtiene los metadatos de un objeto en MinIO vía S3 HEAD sin descargar su cuerpo.
+        Retorna (resolved_key, content_type, content_length, etag).
+        """
+        client = cls.get_client()
+        clean_key = (file_key or '').strip('/')
+
+        def _do_head(key: str) -> Tuple[str, str, int, Optional[str]]:
+            meta = client.head_object(Bucket=bucket_name, Key=key)
+            ct = cls._detect_content_type(key, meta.get('ContentType'))
+            cl = int(meta.get('ContentLength') or 0)
+            raw_etag = meta.get('ETag')
+            etag = str(raw_etag).strip('"') if raw_etag else None
+            return key, ct, cl, etag
+
+        try:
+            return _do_head(clean_key)
+        except StorageUnavailableError:
+            raise
+        except Exception as e:
+            error_code = getattr(getattr(e, 'response', {}), 'get', lambda _: {})('Error', {}).get('Code', '')
+            if error_code in ('NoSuchKey', '404', 'NotFound') or '404' in str(e) or 'NoSuchKey' in str(e):
+                resolved_key = cls.resolve_file_key(bucket_name, clean_key)
+                if resolved_key and resolved_key != clean_key:
+                    try:
+                        return _do_head(resolved_key)
+                    except Exception:
+                        pass
+                raise StorageFileNotFoundError(f"Archivo '{clean_key}' no encontrado en el bucket '{bucket_name}'.")
+            logger.error(f"Error en HEAD de archivo MinIO ({bucket_name}/{clean_key}): {e}")
+            raise StorageUnavailableError(f"Servicio de almacenamiento no accesible: {e}")
+
+    @classmethod
+    def list_bucket_keys(cls, bucket_name: str, ttl_seconds: int = 60) -> Optional[set]:
+        """
+        Lista y cachea brevemente todas las claves reales existentes en un bucket S3/MinIO.
+        Retorna None si MinIO no está disponible (degradación controlada).
+        """
+        import time
+        now = time.monotonic()
+        cached = cls._bucket_keys_cache.get(bucket_name)
+        if cached and cached[0] > now:
+            return cached[1]
+        try:
+            client = cls.get_client()
+            keys = set()
+            paginator = client.get_paginator('list_objects_v2')
+            for page in paginator.paginate(Bucket=bucket_name):
+                for obj in page.get('Contents', []):
+                    if obj.get('Size', 0) > 0:
+                        keys.add(obj['Key'])
+            cls._bucket_keys_cache[bucket_name] = (now + ttl_seconds, keys)
+            return keys
+        except Exception as exc:
+            logger.warning(f"No se pudo listar claves del bucket '{bucket_name}': {exc}")
+            return cached[1] if cached else None
 
     @classmethod
     def get_file_etag(cls, bucket_name: str, file_key: str) -> Optional[str]:

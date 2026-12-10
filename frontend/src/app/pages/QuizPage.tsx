@@ -33,7 +33,6 @@ import {
   UnifiedQuestion,
   UserAnswerRecord,
 } from "../services/examEngine";
-import { playEnglishSpeech } from "../utils/speech";
 import { QuizSkeleton } from "../components/QuizSkeleton";
 import { BrandLogo } from "../components/BrandLogo";
 import { toast } from "../components/Toast";
@@ -48,6 +47,9 @@ import {
 } from "@tabler/icons-react";
 
 type AnswerState = "idle" | "correct" | "incorrect" | "submitted";
+
+// Tiempo límite global flexible para toda la evaluación diagnóstica (25 minutos = 1500s)
+const GLOBAL_EXAM_TIME_SECONDS = 25 * 60;
 
 function formatQuizTimer(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -68,7 +70,7 @@ export function QuizPage() {
   const currentLevel = engineState.currentLevel;
 
   const [score, setScore] = useState(0);
-  const [timeLeft, setTimeLeft] = useState(35);
+  const [timeLeft, setTimeLeft] = useState(GLOBAL_EXAM_TIME_SECONDS);
   const [hasStartedExam, setHasStartedExam] = useState(false);
   const [hasInitialized, setHasInitialized] = useState(false);
   const [isLoadingBank, setIsLoadingBank] = useState(true);
@@ -76,6 +78,9 @@ export function QuizPage() {
   const [isFinishing, setIsFinishing] = useState(false);
   const [selectedAnswer, setSelectedAnswer] = useState<number | null>(null);
   const [answerState, setAnswerState] = useState<AnswerState>("idle");
+  const [lastWritingFeedback, setLastWritingFeedback] = useState<string | null>(null);
+  const [orderedTokenIndices, setOrderedTokenIndices] = useState<number[]>([]);
+  const [imgLoadFailed, setImgLoadFailed] = useState<boolean>(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [levelUpMessage, setLevelUpMessage] = useState<string | null>(null);
 
@@ -155,15 +160,18 @@ export function QuizPage() {
   const [writingAnswer, setWritingAnswer] = useState<string>("");
   const [mediaError, setMediaError] = useState<string | null>(null);
 
-  // Estados dedicados de evaluación fonética (Speaking)
+  // Estados dedicados de evaluación de pronunciación (Speaking)
   const [speakingEvaluation, setSpeakingEvaluation] = useState<api.SpeakingEvaluationResponse | null>(null);
   const [speakingAttempts, setSpeakingAttempts] = useState<number>(0);
   const [isEvaluatingSpeaking, setIsEvaluatingSpeaking] = useState<boolean>(false);
   const [speechTranscript, setSpeechTranscript] = useState<string>("");
+  const [speechCaptureError, setSpeechCaptureError] = useState<string | null>(null);
   const [recordedAudioPlaybackError, setRecordedAudioPlaybackError] = useState<boolean>(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const speechRecognitionRef = useRef<any>(null);
+  const speechTranscriptRef = useRef<string>("");
+  const speechCaptureErrorRef = useRef<string | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const quizStartedAtRef = useRef(Date.now());
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
@@ -192,7 +200,7 @@ export function QuizPage() {
   const handleStartExam = () => {
     quizStartedAtRef.current = Date.now();
     setHasStartedExam(true);
-    setTimeLeft(35);
+    setTimeLeft(GLOBAL_EXAM_TIME_SECONDS);
     if (currentQuestion?.type === "listening") {
       setTimeout(() => {
         handlePlayAudioPrompt();
@@ -224,6 +232,9 @@ export function QuizPage() {
     setMediaError(null);
     setSpeakingEvaluation(null);
     setSpeechTranscript("");
+    setSpeechCaptureError(null);
+    speechTranscriptRef.current = "";
+    speechCaptureErrorRef.current = null;
     setIsEvaluatingSpeaking(false);
     setRecordedAudioPlaybackError(false);
   };
@@ -288,22 +299,22 @@ export function QuizPage() {
 
   useEffect(() => {
     cleanupRecording();
-    setTimeLeft(35);
+    // No reiniciar el reloj por pregunta: el tiempo límite es global y flexible para toda la evaluación
     setSelectedAnswer(null);
     setAnswerState("idle");
+    setLastWritingFeedback(null);
+    setOrderedTokenIndices([]);
+    setImgLoadFailed(false);
     setSpeakingAttempts(0);
 
     if (currentQuestion && hasStartedExam) {
-      console.log("Cargando recurso de examen:", {
-        word: currentQuestion.wordId || (currentQuestion as any).word,
-        type: currentQuestion.type,
-        imageKey: currentQuestion.image,
-        resolvedImageUrl: api.getMediaUrl("dictionary-images", currentQuestion.image),
-        audioKey: currentQuestion.audio,
-        resolvedAudioUrl: api.getMediaUrl("dictionary-audios", currentQuestion.audio),
-      });
+      // Precarga ligera de imagen optimizada para la pregunta actual
+      if (currentQuestion.image) {
+        const preImg = new Image();
+        preImg.src = api.resolveOptimizedImageUrl(currentQuestion.image, 720);
+      }
 
-      // Autoplay automático para Listening al cargar la pregunta solo si el examen ya inició
+      // Autoplay automático para Listening usando audio real de MinIO
       if (currentQuestion.type === "listening") {
         const autoPlayTimer = setTimeout(() => {
           handlePlayAudioPrompt();
@@ -313,17 +324,17 @@ export function QuizPage() {
     }
   }, [currentQuestion?.uniqueKey, hasStartedExam]);
 
-  // Temporizador por pregunta (se pausa mientras graba, escucha o revisa feedback de speaking)
+  // Temporizador GLOBAL flexible de toda la evaluación (se pausa durante grabación/audio/evaluación oral)
   useEffect(() => {
-    if (!hasStartedExam) return;
+    if (!hasStartedExam || isFinishing) return;
     const isPaused = isRecording || isUploadingAudio || isEvaluatingSpeaking || isPlayingAudio || speakingEvaluation !== null;
-    if (timeLeft > 0 && answerState === "idle" && !isPaused) {
-      const timer = setTimeout(() => setTimeLeft((t) => t - 1), 1000);
+    if (timeLeft > 0 && !isPaused) {
+      const timer = setTimeout(() => setTimeLeft((t) => Math.max(0, t - 1)), 1000);
       return () => clearTimeout(timer);
-    } else if (timeLeft <= 0 && answerState === "idle" && !isPaused) {
-      handleTimeout();
+    } else if (timeLeft <= 0 && !isFinishing) {
+      finalizeExam(false);
     }
-  }, [hasStartedExam, timeLeft, answerState, isRecording, isUploadingAudio, isEvaluatingSpeaking, isPlayingAudio, speakingEvaluation]);
+  }, [hasStartedExam, isFinishing, timeLeft, isRecording, isUploadingAudio, isEvaluatingSpeaking, isPlayingAudio, speakingEvaluation]);
 
   const handleTimeout = () => {
     if (!currentQuestion) return;
@@ -356,12 +367,44 @@ export function QuizPage() {
     }
   };
 
-  // ── Grabación de Audio (Speaking) ──────────────────────────────────────────
+  const getSpeechCaptureMessage = (errCode: string | null): string => {
+    switch (errCode) {
+      case "no-speech":
+        return "No se detectó voz en el micrófono (no-speech). Habla más cerca del micrófono y pronuncia el término en inglés con claridad.";
+      case "audio-capture":
+        return "No se pudo capturar audio desde tu micrófono (audio-capture). Verifica que esté conectado, activo y sin silencio.";
+      case "network":
+        return "Error de red en el reconocimiento de voz del navegador (network). Verifica tu conexión, vuelve a intentar o usa 'Omitir pregunta' para no bloquear tu examen.";
+      case "not-allowed":
+      case "service-not-allowed":
+        return "Permiso de micrófono o reconocimiento bloqueado por el navegador. Habilítalo en la barra de dirección o pulsa 'Omitir pregunta'.";
+      case "unsupported":
+        return "Tu navegador no incluye reconocimiento de voz en vivo (en-US). Recomendamos usar Chrome o Edge, o puedes omitir esta pregunta.";
+      default:
+        return "Se grabó tu audio, pero el navegador no logró transcribir palabras en inglés (en-US). Intenta hablar más claro o vuelve a grabar.";
+    }
+  };
+
+  // ── Grabación de Audio (Speaking) con manejo claro de estados de captura ──
   const handleStartRecording = async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
-      setMediaError("El navegador no soporta grabación de audio.");
+      setSpeechCaptureError("audio-capture");
+      speechCaptureErrorRef.current = "audio-capture";
+      setMediaError("Tu navegador no soporta grabación de audio desde el micrófono.");
       return;
     }
+
+    // Limpiar captura anterior antes de iniciar una nueva grabación
+    speechTranscriptRef.current = "";
+    speechCaptureErrorRef.current = null;
+    setSpeechTranscript("");
+    setSpeechCaptureError(null);
+    setMediaError(null);
+    if (recordedAudioUrl) {
+      URL.revokeObjectURL(recordedAudioUrl);
+      setRecordedAudioUrl(null);
+    }
+    setRecordedAudioBlob(null);
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -386,44 +429,90 @@ export function QuizPage() {
       mediaRecorderRef.current = mediaRecorder;
       mediaRecorder.start();
       setIsRecording(true);
-      setMediaError(null);
 
-      // Web Speech Recognition para transcripción en vivo si el navegador lo soporta
+      // Web Speech Recognition en inglés (en-US) con múltiples alternativas y manejo explícito de errores
       if (typeof window !== "undefined") {
         const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-        if (SpeechRec) {
+        if (!SpeechRec) {
+          speechCaptureErrorRef.current = "unsupported";
+          setSpeechCaptureError("unsupported");
+        } else {
           try {
             const recog = new SpeechRec();
             recog.lang = "en-US";
             recog.continuous = true;
             recog.interimResults = true;
+            recog.maxAlternatives = 3;
+
+            const targetNorm = (currentQuestion?.wordId || "")
+              .toLowerCase()
+              .replace(/[^a-z0-9\s]+/g, " ")
+              .trim();
+
             recog.onresult = (ev: any) => {
-              let res = "";
+              let bestFull = "";
               for (let i = 0; i < ev.results.length; i++) {
-                res += ev.results[i][0].transcript + " ";
+                const altList = ev.results[i];
+                let picked = altList[0]?.transcript || "";
+                if (targetNorm && altList.length > 1) {
+                  for (let a = 0; a < altList.length; a++) {
+                    const cand = String(altList[a]?.transcript || "").trim();
+                    const candNorm = cand.toLowerCase().replace(/[^a-z0-9\s]+/g, " ").trim();
+                    if (candNorm === targetNorm || candNorm.includes(targetNorm)) {
+                      picked = cand;
+                      break;
+                    }
+                  }
+                }
+                bestFull += picked + " ";
               }
-              setSpeechTranscript(res.trim());
+              const cleaned = bestFull.trim();
+              if (cleaned) {
+                speechTranscriptRef.current = cleaned;
+                speechCaptureErrorRef.current = null;
+                setSpeechTranscript(cleaned);
+                setSpeechCaptureError(null);
+              }
             };
-            recog.onerror = () => {};
+
+            recog.onerror = (ev: any) => {
+              const code = String(ev?.error || "").toLowerCase();
+              if (!code || code === "aborted") return;
+              if (!speechTranscriptRef.current) {
+                speechCaptureErrorRef.current = code;
+                setSpeechCaptureError(code);
+              }
+            };
+
             recog.start();
             speechRecognitionRef.current = recog;
           } catch (e) {
             console.warn("SpeechRecognition no disponible:", e);
+            speechCaptureErrorRef.current = "unsupported";
+            setSpeechCaptureError("unsupported");
           }
         }
       }
     } catch (error: any) {
       console.error("Error accediendo al micrófono:", error);
       setIsRecording(false);
-      let errorMsg = "No se ha podido acceder al micrófono. Por favor concede permisos.";
+      let errorMsg = "No se ha podido acceder al micrófono. Concede los permisos para grabar.";
       if (error?.name === "NotFoundError" || error?.name === "DevicesNotFoundError") {
-        errorMsg = "No se detectó ningún micrófono conectado en tu equipo. Puedes pulsar 'Omitir pregunta (sin micrófono)' para continuar con la evaluación.";
+        speechCaptureErrorRef.current = "audio-capture";
+        setSpeechCaptureError("audio-capture");
+        errorMsg = "No se detectó ningún micrófono conectado en tu equipo. Puedes pulsar 'Omitir pregunta (sin micrófono)' para continuar.";
       } else if (error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError") {
-        errorMsg = "Permiso de micrófono denegado. Habilita los permisos en tu navegador o selecciona 'Omitir pregunta (sin micrófono)'.";
+        speechCaptureErrorRef.current = "not-allowed";
+        setSpeechCaptureError("not-allowed");
+        errorMsg = "Permiso de micrófono denegado. Habilítalo en tu navegador o selecciona 'Omitir pregunta (sin micrófono)'.";
       } else if (error?.name === "NotReadableError" || error?.name === "TrackStartError") {
-        errorMsg = "El micrófono está siendo utilizado por otra aplicación o el hardware no responde. Puedes continuar omitiendo este reactivo.";
+        speechCaptureErrorRef.current = "audio-capture";
+        setSpeechCaptureError("audio-capture");
+        errorMsg = "El micrófono está ocupado por otra aplicación o no responde. Puedes reintentar o continuar omitiendo esta pregunta.";
       } else if (error?.name === "OverconstrainedError") {
-        errorMsg = "Las restricciones del micrófono no son compatibles con este dispositivo. Puedes omitir la pregunta.";
+        speechCaptureErrorRef.current = "audio-capture";
+        setSpeechCaptureError("audio-capture");
+        errorMsg = "La configuración del micrófono no es compatible con este dispositivo. Puedes omitir la pregunta.";
       }
       setMediaError(errorMsg);
     }
@@ -433,93 +522,93 @@ export function QuizPage() {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
       mediaRecorderRef.current.stop();
     }
-    if (speechRecognitionRef.current) {
-      try {
-        speechRecognitionRef.current.stop();
-      } catch (e) {}
-      speechRecognitionRef.current = null;
+    const activeRecog = speechRecognitionRef.current;
+    if (activeRecog) {
+      // Dar breve margen para recibir el resultado final antes de cerrar el reconocimiento
+      setTimeout(() => {
+        try {
+          activeRecog.stop();
+        } catch (e) {}
+        if (speechRecognitionRef.current === activeRecog) {
+          speechRecognitionRef.current = null;
+        }
+      }, 280);
     }
     setIsRecording(false);
   };
 
-  // ── Síntesis de Audio (ElevenLabs Backend Proxy con Fallback) ───────────────
+  // ── Reproducción exclusiva de Audio real desde MinIO (puerto 80, sin TTS ni voz robótica) ──
+  const tryPlayMinioAudio = async (rawKey: string): Promise<boolean> => {
+    const fullUrl = api.resolveMediaUrl(rawKey, "dictionary-audios");
+    if (!fullUrl) return false;
+    try {
+      const existsInMinio = await api.hasRealMinioAudio(fullUrl);
+      if (!existsInMinio) {
+        return false;
+      }
+      if (audioPlayerRef.current) {
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current.currentTime = 0;
+      }
+      const audio = new Audio(fullUrl);
+      audioPlayerRef.current = audio;
+      audio.onended = () => setIsPlayingAudio(false);
+      audio.onerror = () => {
+        setIsPlayingAudio(false);
+        setMediaError("No se pudo cargar el archivo de audio desde el servidor.");
+      };
+      await audio.play();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handlePlayAudioPrompt = async () => {
     if (isPlayingAudio) return;
     setIsPlayingAudio(true);
     setMediaError(null);
 
-    const targetWord = (currentQuestion.wordId || currentQuestion.prompt || currentQuestion.question || "Encryption")
-      .replace(/^.*?(?:pronuncia|diga|say|pronounce|el término|la palabra)\s*["':]?\s*([a-zA-Z\s_-]+)["']?.*$/i, "$1")
-      .trim();
-
-    const textToSpeak = targetWord || currentQuestion.prompt || currentQuestion.question;
-
     try {
-      // 1. Si la pregunta tiene audio predeterminado
+      // 1. Reproducir audio real de MinIO asociado a la pregunta
       if (currentQuestion.audio) {
-        const fullUrl = api.resolveMediaUrl(currentQuestion.audio, "dictionary-audios");
-        const audio = new Audio(fullUrl);
-        audioPlayerRef.current = audio;
-        audio.onended = () => setIsPlayingAudio(false);
-        audio.onerror = () => {
-          fallbackToSpeechSynthesis(textToSpeak);
-        };
-        try {
-          await audio.play();
-          return;
-        } catch (playErr) {
-          console.warn("Reproducción automática bloqueada por política del navegador:", playErr);
-          setIsPlayingAudio(false);
-          return;
-        }
+        const played = await tryPlayMinioAudio(currentQuestion.audio);
+        if (played) return;
       }
 
-      // 2. Si tiene wordId, intentar audio del diccionario ADSO
+      // 2. Intentar resolver por clave de término en bucket dictionary-audios de MinIO
       if (currentQuestion.wordId) {
-        const audioKey = `${currentQuestion.wordId.toLowerCase().replace(/\s+/g, '_')}.mp3`;
-        const fullUrl = api.resolveMediaUrl(audioKey, "dictionary-audios");
-        const audio = new Audio(fullUrl);
-        audioPlayerRef.current = audio;
-        audio.onended = () => setIsPlayingAudio(false);
-        audio.onerror = () => fallbackToSpeechSynthesis(textToSpeak);
-        try {
-          await audio.play();
-          return;
-        } catch {
-          // continuar a TTS
-        }
+        const audioKey = `${currentQuestion.wordId.toLowerCase().replace(/\s+/g, "_")}.mp3`;
+        const played = await tryPlayMinioAudio(audioKey);
+        if (played) return;
       }
 
-      // 3. Solicitar al backend Django generación/caché de ElevenLabs
-      const ttsData = await api.generateExamTTS(textToSpeak, currentQuestion.id);
-      if (ttsData?.audio_url) {
-        const proxyAudioUrl = api.resolveMediaUrl(ttsData.audio_url, "exam-audios");
-        const audio = new Audio(proxyAudioUrl);
-        audioPlayerRef.current = audio;
-        audio.onended = () => setIsPlayingAudio(false);
-        audio.onerror = () => fallbackToSpeechSynthesis(textToSpeak);
-        await audio.play();
-      } else {
-        fallbackToSpeechSynthesis(textToSpeak);
-      }
+      // 3. Sin voz robótica: informar con claridad si el término no tiene audio en MinIO
+      setIsPlayingAudio(false);
+      setMediaError("Este término aún no tiene audio cargado en el diccionario.");
     } catch (err) {
-      console.warn("Fallo al reproducir audio desde backend, usando fallback local:", err);
-      fallbackToSpeechSynthesis(textToSpeak);
+      console.warn("No se pudo reproducir el audio de MinIO:", err);
+      setIsPlayingAudio(false);
+      setMediaError("No se pudo reproducir el audio del servidor. Intenta nuevamente.");
     }
   };
 
-  const fallbackToSpeechSynthesis = (text: string) => {
-    playEnglishSpeech(text, {
-      rate: 0.9,
-      onEnd: () => setIsPlayingAudio(false),
-      onError: () => setIsPlayingAudio(false),
-    });
-  };
-
-  // ── Manejo de Evaluación de Speaking (Motor Fonético Backend) ─────────────
+  // ── Evaluación de Pronunciación (porcentaje obtenido vs umbral mínimo 70%) ──
   const handleEvaluateSpeaking = async () => {
     if (!recordedAudioBlob) {
       setMediaError("Graba tu respuesta oral antes de evaluar.");
+      return;
+    }
+
+    const capturedTranscript = (speechTranscriptRef.current || speechTranscript || "").trim();
+    const activeCaptureErr = speechCaptureErrorRef.current || speechCaptureError;
+
+    // Si no hubo transcripción por un error de captura (no-speech, audio-capture, network, unsupported),
+    // informar la causa real y permitir reintentar SIN descontar intentos ni mostrar un 0% confuso
+    if (!capturedTranscript) {
+      const diagCode = activeCaptureErr || (recordedAudioBlob.size < 800 ? "audio-capture" : "no-speech");
+      setSpeechCaptureError(diagCode);
+      setMediaError(getSpeechCaptureMessage(diagCode));
       return;
     }
 
@@ -544,29 +633,67 @@ export function QuizPage() {
         cleanedTarget || "Encryption",
         currentQuestion.id,
         currentLevel,
-        speechTranscript
+        capturedTranscript,
+        activeCaptureErr
       );
 
+      const passThreshold = evalResult.pass_threshold ?? currentQuestion.passThreshold ?? 70;
+      evalResult.pass_threshold = passThreshold;
+
       // Normalizar para verificar coincidencia exacta si hay texto detectado
-      const spokenText = (speechTranscript || evalResult.transcription || "").trim();
+      const spokenText = (capturedTranscript || evalResult.transcription || "").trim();
       const normTranscript = spokenText
         .toLowerCase()
         .replace(/[^a-z0-9\s]+/g, " ")
         .trim()
         .replace(/\s+/g, " ");
 
+      // Respaldo de similitud local solo si el servidor no devolvió puntaje pero sí hubo transcripción
+      if (!evalResult.success && normTranscript && normTarget) {
+        const lev = (a: string, b: string) => {
+          const m = a.length;
+          const n = b.length;
+          const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+          for (let i = 0; i <= m; i++) dp[i][0] = i;
+          for (let j = 0; j <= n; j++) dp[0][j] = j;
+          for (let i = 1; i <= m; i++) {
+            for (let j = 1; j <= n; j++) {
+              dp[i][j] = Math.min(
+                dp[i - 1][j] + 1,
+                dp[i][j - 1] + 1,
+                dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)
+              );
+            }
+          }
+          return dp[m][n];
+        };
+        const maxLen = Math.max(normTranscript.length, normTarget.length, 1);
+        const sim = Math.max(0, Math.round((1 - lev(normTranscript, normTarget) / maxLen) * 100));
+        evalResult.score = normTranscript.includes(normTarget) ? Math.max(sim, 92) : sim;
+        evalResult.is_correct = evalResult.score >= passThreshold;
+        evalResult.passed = evalResult.is_correct;
+        evalResult.success = true;
+        evalResult.transcription = spokenText;
+        evalResult.feedback = evalResult.is_correct
+          ? `Pronunciación aprobada: obtuviste ${evalResult.score}% (mínimo requerido: ${passThreshold}%).`
+          : `No aprobaste este intento: obtuviste ${evalResult.score}% (mínimo requerido: ${passThreshold}%).`;
+      }
+
       if (normTranscript && normTarget && normTranscript === normTarget) {
         evalResult.score = 100;
         evalResult.is_correct = true;
-        evalResult.feedback = `¡Excelente pronunciación! Coincidencia exacta (100%) con "${cleanedTarget}".`;
+        evalResult.passed = true;
+        evalResult.feedback = `Pronunciación aprobada: obtuviste 100% (mínimo requerido: ${passThreshold}%) en "${cleanedTarget}".`;
       }
 
       const nextAttempts = speakingAttempts + 1;
       setSpeakingAttempts(nextAttempts);
       setSpeakingEvaluation(evalResult);
 
-      // Si aprueba (>= 70% e is_correct) o alcanza 3 intentos, registramos formalmente en el motor
-      const isApproved = Boolean(evalResult.is_correct && evalResult.score >= 70);
+      // Si aprueba (>= umbral requerido) o alcanza 3 intentos, registramos formalmente en el motor
+      const isApproved = Boolean(evalResult.score >= passThreshold);
+      evalResult.is_correct = isApproved;
+      evalResult.passed = isApproved;
       if (isApproved || nextAttempts >= 3) {
         engineRef.current.submitSpeakingAnswer(
           evalResult.audio_url || recordedAudioUrl || "",
@@ -631,6 +758,9 @@ export function QuizPage() {
     setRecordedAudioBlob(null);
     setSpeakingEvaluation(null);
     setSpeechTranscript("");
+    setSpeechCaptureError(null);
+    speechTranscriptRef.current = "";
+    speechCaptureErrorRef.current = null;
     setMediaError(null);
     setRecordedAudioPlaybackError(false);
   };
@@ -671,7 +801,55 @@ export function QuizPage() {
     }, 3000);
   };
 
-  // ── Manejo de Respuestas de Writing (Rúbrica Semántica) ───────────────────
+  // ── Manejo de Dinámica tipo Duolingo: Ordenar / Formar la Frase Correcta ──
+  const handleAddSentenceToken = (tokenIndex: number) => {
+    if (answerState !== "idle") return;
+    if (orderedTokenIndices.includes(tokenIndex)) return;
+    setOrderedTokenIndices((prev) => [...prev, tokenIndex]);
+    setMediaError(null);
+  };
+
+  const handleRemoveSentenceToken = (position: number) => {
+    if (answerState !== "idle") return;
+    setOrderedTokenIndices((prev) => prev.filter((_, idx) => idx !== position));
+  };
+
+  const handleResetSentenceOrder = () => {
+    if (answerState !== "idle") return;
+    setOrderedTokenIndices([]);
+  };
+
+  const handleSentenceOrderSubmit = () => {
+    if (answerState !== "idle" || currentQuestion.type !== "sentence_order") return;
+    const tokens = currentQuestion.tokens || [];
+    if (orderedTokenIndices.length === 0) {
+      setMediaError("Selecciona las palabras en orden para formar la frase.");
+      return;
+    }
+
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+
+    const selectedWords = orderedTokenIndices.map((idx) => tokens[idx]).filter(Boolean);
+    const record = engineRef.current.submitSentenceOrderAnswer(selectedWords);
+    refreshEngine();
+    setLastWritingFeedback(record.rubricFeedback || null);
+
+    if (record.isCorrect) {
+      setAnswerState("correct");
+      setScore((prev) => prev + 1);
+    } else {
+      setAnswerState("incorrect");
+    }
+
+    advanceTimerRef.current = setTimeout(() => {
+      advanceStep();
+    }, 3500);
+  };
+
+  // ── Manejo de Respuestas de Writing ───────────────────────────────────────
   const handleWritingComplete = () => {
     if (answerState !== "idle") return;
     if (!writingAnswer.trim()) {
@@ -686,6 +864,7 @@ export function QuizPage() {
 
     const record = engineRef.current.submitWritingAnswer(writingAnswer);
     refreshEngine();
+    setLastWritingFeedback(record.rubricFeedback || null);
     setAnswerState("submitted");
     if (record.isCorrect) {
       setScore((prev) => prev + 1);
@@ -693,7 +872,7 @@ export function QuizPage() {
 
     advanceTimerRef.current = setTimeout(() => {
       advanceStep();
-    }, 3000);
+    }, 4500);
   };
 
   // ── Manejo de Respuestas de Speaking (Fallback / Timeout) ───────────────
@@ -783,7 +962,8 @@ export function QuizPage() {
       speaking_score: summary.speakingScore,
       writing_score: summary.writingScore,
       level_scores: summary.levelScores,
-      feedback: isAbandoned ? "Evaluación finalizada anticipadamente por el aprendiz. Estado: Incompleto." : null,
+      // No enviar mensaje automático a nombre del instructor al finalizar o abandonar el quiz
+      feedback: null,
       duration: summary.duration,
       is_abandoned: isAbandoned,
       is_incomplete: isAbandoned,
@@ -840,6 +1020,7 @@ export function QuizPage() {
       });
     } catch (saveError) {
       console.error("Error guardando el resultado en base de datos:", saveError);
+      sessionStorage.removeItem("lastTestResult");
       sessionStorage.setItem("lastTestSummary", JSON.stringify(summary));
       sessionStorage.setItem("quizAnswers", JSON.stringify(serializableAnswers));
       sessionStorage.setItem("evaluatedProgram", activeProgram);
@@ -1030,16 +1211,16 @@ export function QuizPage() {
                 </p>
               </div>
 
-              {/* 5. Duración y Temporizador por Pregunta */}
+              {/* 5. Tiempo Límite Global Flexible */}
               <div className="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 flex flex-col justify-start hover:shadow-xs transition-all">
                 <div className="flex items-center gap-3 mb-2.5">
                   <div className="p-2.5 rounded-xl bg-amber-50 text-amber-600 flex-shrink-0">
                     <IconClock size={22} stroke={1.8} />
                   </div>
-                  <h3 className="font-bold text-slate-800 text-sm">Temporizador por Reactivo</h3>
+                  <h3 className="font-bold text-slate-800 text-sm">Tiempo Global Flexible</h3>
                 </div>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Duración estimada de 15 a 20 minutos. Cada pregunta dispone de una cuenta regresiva individual de 35 segundos para emitir tu respuesta.
+                  Cuentas con un límite global de 25 minutos para toda la evaluación, sin cortes estrictos por pregunta, para que puedas distribuir tu ritmo con tranquilidad.
                 </p>
               </div>
 
@@ -1183,16 +1364,17 @@ export function QuizPage() {
             </div>
             <div
               className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl border backdrop-blur-md transition-all ${
-                timeLeft <= 10
+                timeLeft <= 180
                   ? "bg-rose-500/25 border-rose-400/60 text-rose-200 animate-pulse shadow-md shadow-rose-950/20"
                   : "bg-black/35 border-white/20 text-white"
               }`}
-              title="Tiempo restante para esta pregunta"
+              title="Tiempo global restante para completar toda la evaluación (25 min)"
             >
               <Clock
-                className={`w-4 h-4 sm:w-5 sm:h-5 ${timeLeft <= 10 ? "text-rose-400" : "text-emerald-300"}`}
+                className={`w-4 h-4 sm:w-5 sm:h-5 ${timeLeft <= 180 ? "text-rose-400" : "text-emerald-300"}`}
                 strokeWidth={2}
               />
+              <span className="text-[11px] uppercase tracking-wide text-white/75 hidden sm:inline">Tiempo global</span>
               <span className="font-mono text-base sm:text-lg font-black tracking-wider">
                 {formatQuizTimer(timeLeft)}
               </span>
@@ -1234,9 +1416,17 @@ export function QuizPage() {
                     <span className="px-3 py-1 bg-amber-100 text-amber-800 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
                       <PenTool className="w-3.5 h-3.5" strokeWidth={1.8} /> Expresión Escrita (Writing)
                     </span>
+                  ) : currentQuestion.type === "sentence_order" ? (
+                    <span className="px-3 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5" strokeWidth={1.8} /> Formar la frase (Grammar)
+                    </span>
+                  ) : currentQuestion.competency === "Grammar" ? (
+                    <span className="px-3 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5" strokeWidth={1.8} /> Gramática y Estructura (Grammar)
+                    </span>
                   ) : (
                     <span className="px-3 py-1 bg-blue-100 text-blue-800 rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5" strokeWidth={1.8} /> {currentQuestion.competency === "Reading" ? "Lectura Técnica (Reading)" : "Gramática y Léxico (Grammar)"}
+                      <FileText className="w-3.5 h-3.5" strokeWidth={1.8} /> Lectura Técnica (Reading)
                     </span>
                   )}
                   <span className="text-xs text-muted-foreground font-medium">
@@ -1258,37 +1448,29 @@ export function QuizPage() {
                 {currentQuestion.question}
               </h2>
 
-              {/* Video Embebido si la pregunta contiene recurso audiovisual */}
-              {Boolean(currentQuestion.video || (currentQuestion as any).videoUrl) && (
-                <div className="mb-5 rounded-2xl overflow-hidden border border-slate-200 bg-black aspect-video max-h-72 w-full flex items-center justify-center shadow-md">
-                  {String(currentQuestion.video || (currentQuestion as any).videoUrl).includes("youtube.com") ||
-                  String(currentQuestion.video || (currentQuestion as any).videoUrl).includes("youtu.be") ? (
-                    <iframe
-                      src={String(currentQuestion.video || (currentQuestion as any).videoUrl).replace("watch?v=", "embed/")}
-                      title="Video embebido de evaluación"
-                      className="w-full h-full border-0"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  ) : (
-                    <video
-                      controls
-                      src={api.resolveMediaUrl(
-                        currentQuestion.video || (currentQuestion as any).videoUrl,
-                        "dictionary-videos"
-                      )}
-                      className="w-full h-full max-h-72 object-contain"
-                    />
-                  )}
+              {/* Imagen optimizada de MinIO (vía proxy /api/media/) */}
+              {currentQuestion.image && !imgLoadFailed && currentQuestion.type !== "listening" && (
+                <div className="mb-5 rounded-2xl overflow-hidden border border-slate-200/90 bg-slate-50 flex items-center justify-center max-h-56 shadow-xs">
+                  <img
+                    src={api.resolveOptimizedImageUrl(currentQuestion.image, 720)}
+                    alt={currentQuestion.wordId || "Imagen técnica"}
+                    loading="eager"
+                    decoding="async"
+                    onError={() => setImgLoadFailed(true)}
+                    className="max-h-56 w-auto object-contain p-2"
+                  />
                 </div>
               )}
 
-              {/* Presentación sobria y limpia de la pregunta técnica */}
+              {/* Presentación limpia de la pregunta */}
               {currentQuestion.type === "speaking" ? (
-                <div className="mb-6 rounded-2xl bg-gradient-to-br from-emerald-50/70 to-slate-50 border border-emerald-200/80 p-5 shadow-xs">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100/90 px-2.5 py-0.5 rounded-full">
-                      Término Técnico Objetivo
+                <div className="mb-6 rounded-2xl bg-emerald-50/60 border border-emerald-200/80 p-5 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-full">
+                      Palabra a pronunciar
+                    </span>
+                    <span className="text-xs font-semibold text-slate-700 bg-white px-2.5 py-0.5 rounded-full border border-slate-200">
+                      Mínimo para aprobar: {currentQuestion.passThreshold ?? 70}%
                     </span>
                   </div>
                   <h3 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mb-2">
@@ -1335,8 +1517,14 @@ export function QuizPage() {
                     )}
                   </motion.button>
                   <p className="text-xs text-slate-500 font-medium mt-3">
-                    {isPlayingAudio ? "Escuchando pronunciación técnica..." : "Toca el botón para escuchar nuevamente"}
+                    {isPlayingAudio ? "Reproduciendo audio del diccionario..." : "Toca el botón para escuchar el audio"}
                   </p>
+                  {mediaError && (
+                    <div className="mt-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 px-3.5 py-2 text-xs font-medium inline-flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" strokeWidth={2} />
+                      <span>{mediaError}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. Opciones de Selección Múltiple Sobrias con Borde Neutro */}
@@ -1390,21 +1578,20 @@ export function QuizPage() {
                   </motion.div>
                 )}
 
-                {/* 1. Módulo de Audio Modelo de Referencia (ElevenLabs / MinIO) */}
-                <div className="mb-6 rounded-2xl border border-sena-blue/20 bg-gradient-to-r from-blue-50/70 to-slate-50 p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-sm">
+                {/* 1. Audio de referencia del diccionario en MinIO */}
+                <div className="mb-6 rounded-2xl border border-sena-blue/20 bg-slate-50 p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xs">
                   <div className="flex items-center gap-3.5">
-                    <div className="w-12 h-12 rounded-2xl bg-sena-blue text-white flex items-center justify-center shadow-md flex-shrink-0">
+                    <div className="w-12 h-12 rounded-2xl bg-sena-blue text-white flex items-center justify-center shadow-sm flex-shrink-0">
                       <Volume2 className={`w-6 h-6 ${isPlayingAudio ? "animate-bounce" : ""}`} strokeWidth={1.8} />
                     </div>
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold uppercase tracking-wider text-sena-blue bg-sena-blue/10 px-2 py-0.5 rounded-full">
-                          Modelo Nativo
+                          Audio del diccionario
                         </span>
-                        <span className="text-xs text-slate-500 font-medium">Audio Oficial</span>
                       </div>
                       <p className="font-bold text-slate-800 text-sm mt-0.5">
-                        {currentQuestion.wordId ? `Término Técnico: "${currentQuestion.wordId}"` : "Escucha la pronunciación oficial"}
+                        {currentQuestion.wordId ? `Término: "${currentQuestion.wordId}"` : "Escucha el audio de referencia"}
                       </p>
                     </div>
                   </div>
@@ -1413,10 +1600,10 @@ export function QuizPage() {
                     type="button"
                     onClick={handlePlayAudioPrompt}
                     disabled={isPlayingAudio}
-                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-sena-blue hover:bg-sena-blue/90 text-white rounded-xl text-sm font-semibold shadow-md transition disabled:opacity-50 flex-shrink-0 cursor-pointer"
+                    className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 bg-sena-blue hover:bg-sena-blue/90 text-white rounded-xl text-sm font-semibold shadow-sm transition disabled:opacity-50 flex-shrink-0 cursor-pointer"
                   >
                     <Volume2 className={`w-4 h-4 ${isPlayingAudio ? "animate-pulse" : ""}`} strokeWidth={1.8} />
-                    <span>{isPlayingAudio ? "Reproduciendo modelo..." : "Escuchar Pronunciación Modelo"}</span>
+                    <span>{isPlayingAudio ? "Reproduciendo audio..." : "Escuchar audio"}</span>
                   </button>
                 </div>
 
@@ -1456,16 +1643,21 @@ export function QuizPage() {
                       <div>
                         <p className="font-bold text-foreground text-base">
                           {isRecording
-                            ? "🎙️ Grabando tu pronunciación en inglés..."
+                            ? "Grabando tu pronunciación en inglés (en-US)..."
                             : recordedAudioUrl
-                            ? "Audio capturado y listo para evaluar"
-                            : "Presiona el micrófono y pronuncia el término técnico"}
+                            ? "Audio listo para evaluar"
+                            : "Presiona el micrófono y pronuncia la palabra en inglés"}
                         </p>
                         <p className="text-xs text-muted-foreground mt-1 max-w-md mx-auto">
                           {isRecording
-                            ? "Habla con claridad hacia el micrófono. Al finalizar, pulsa nuevamente para detener."
-                            : "Se evaluará tu exactitud fonética y acentuación frente al modelo de referencia."}
+                            ? "Habla con claridad hacia el micrófono. Al terminar, pulsa de nuevo para detener."
+                            : `Necesitas al menos ${currentQuestion.passThreshold ?? 70}% de coincidencia para aprobar este punto.`}
                         </p>
+                        {isRecording && speechTranscript && (
+                          <p className="mt-2 inline-block rounded-lg bg-white border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">
+                            Detectado: "{speechTranscript}"
+                          </p>
+                        )}
                       </div>
 
                       {/* Botón secundario accesible para omitir sin micrófono */}
@@ -1484,16 +1676,16 @@ export function QuizPage() {
                       )}
                     </div>
 
-                    {/* Reproductor de vista previa "Grabarse y escucharse" */}
+                    {/* Vista previa de la grabación y estado de captura de voz (en-US) */}
                     {recordedAudioUrl && !isRecording && (
-                      <div className="mb-5 rounded-2xl border-2 border-emerald-500/30 bg-emerald-50/50 p-4 shadow-sm text-left">
-                        <div className="flex items-center justify-between mb-2">
+                      <div className="mb-5 rounded-2xl border-2 border-emerald-500/30 bg-emerald-50/50 p-4 shadow-sm text-left space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-xs font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-1.5">
                             <Headphones className="w-4 h-4 text-emerald-600" strokeWidth={1.8} />
-                            <span>Grabarse y Escucharse: Valida tu pronunciación antes de enviar</span>
+                            <span>Escucha tu grabación antes de evaluar</span>
                           </p>
-                          <span className="text-[11px] font-semibold text-emerald-700 bg-white px-2 py-0.5 rounded-full border border-emerald-200">
-                            Audio capturado
+                          <span className="text-[11px] font-semibold text-emerald-700 bg-white px-2.5 py-0.5 rounded-full border border-emerald-200">
+                            Audio listo ({Math.max(1, Math.round((recordedAudioBlob?.size || 0) / 1024))} KB)
                           </span>
                         </div>
                         <audio
@@ -1502,9 +1694,24 @@ export function QuizPage() {
                           className="w-full h-10 rounded-lg"
                           onError={() => setRecordedAudioPlaybackError(true)}
                         />
-                        <p className="text-[11px] text-muted-foreground mt-2">
-                          Escúchate con atención. Si crees que puedes mejorar, pulsa "Volver a grabar". Si estás conforme, haz clic en "Evaluar Pronunciación".
-                        </p>
+                        {speechTranscript ? (
+                          <div className="rounded-xl bg-white border border-emerald-200 px-3 py-2 text-xs text-slate-700 flex items-center justify-between gap-2">
+                            <span>
+                              Voz captada (<span className="font-mono text-[11px]">en-US</span>):{" "}
+                              <strong className="text-slate-900">"{speechTranscript}"</strong>
+                            </span>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                              Listo para evaluar
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900 flex items-start gap-2">
+                            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" strokeWidth={2} />
+                            <span>
+                              {getSpeechCaptureMessage(speechCaptureError)}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1557,59 +1764,82 @@ export function QuizPage() {
                         : "border-rose-300 shadow-rose-500/10 ring-1 ring-rose-500/20"
                     }`}
                   >
-                    {/* Cabecera del Feedback con Círculo de Porcentaje Dinámico */}
-                    <div className="flex flex-col sm:flex-row items-center gap-5 pb-5 border-b border-slate-100">
-                      {/* Círculo de porcentaje */}
-                      <div
-                        className={`w-20 h-20 rounded-2xl flex flex-col items-center justify-center border-2 shadow-sm flex-shrink-0 transition-transform ${
-                          speakingEvaluation.is_correct && speakingEvaluation.score === 100
-                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-800 shadow-emerald-500/10"
-                            : speakingEvaluation.is_correct && speakingEvaluation.score >= 70
-                            ? "border-emerald-500/60 bg-emerald-50 text-emerald-800"
-                            : speakingEvaluation.score >= 40
-                            ? "border-amber-500/60 bg-amber-50 text-amber-800"
-                            : "border-rose-500/60 bg-rose-50 text-rose-800"
-                        }`}
-                      >
-                        <span className="text-2xl font-black leading-none">{speakingEvaluation.score}%</span>
-                        <span className="text-[9px] font-extrabold uppercase tracking-widest mt-1 text-slate-600">
-                          {speakingEvaluation.score === 100 ? "PERFECTO" : "PRECISIÓN"}
-                        </span>
-                      </div>
+                    {/* Cabecera del Feedback con Porcentaje Obtenido vs Umbral Requerido */}
+                    {(() => {
+                      const reqThreshold = speakingEvaluation.pass_threshold ?? currentQuestion.passThreshold ?? 70;
+                      const isApproved = Boolean(speakingEvaluation.score >= reqThreshold);
+                      return (
+                        <div className="space-y-4 pb-5 border-b border-slate-100">
+                          <div className="flex flex-col sm:flex-row items-center gap-5">
+                            <div
+                              className={`w-24 h-24 rounded-2xl flex flex-col items-center justify-center border-2 shadow-sm flex-shrink-0 ${
+                                isApproved
+                                  ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                                  : speakingEvaluation.score >= 45
+                                  ? "border-amber-500 bg-amber-50 text-amber-800"
+                                  : "border-rose-500 bg-rose-50 text-rose-800"
+                              }`}
+                            >
+                              <span className="text-3xl font-black leading-none">{speakingEvaluation.score}%</span>
+                              <span className="text-[10px] font-bold uppercase tracking-wide mt-1 text-slate-600">
+                                Obtenido
+                              </span>
+                            </div>
 
-                      <div className="text-center sm:text-left flex-1">
-                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
-                          {speakingEvaluation.is_correct && speakingEvaluation.score === 100 ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-800 shadow-2xs">
-                              <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                              100% Precisión Exacta
-                            </span>
-                          ) : speakingEvaluation.is_correct && speakingEvaluation.score >= 70 ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-800 shadow-2xs">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                              Aprobado (Umbral Superado)
-                            </span>
-                          ) : speakingEvaluation.score >= 40 ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-800 shadow-2xs">
-                              <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                              En Práctica (Requiere Ajuste)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-800 shadow-2xs">
-                              <HelpCircle className="w-3.5 h-3.5 text-rose-600" />
-                              Incorrecto / Reprobado
-                            </span>
-                          )}
-                          <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                            Intento {speakingAttempts} de 3
-                          </span>
+                            <div className="text-center sm:text-left flex-1 space-y-2">
+                              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                                {isApproved ? (
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-800">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                    Aprobado
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full bg-rose-100 border border-rose-300 text-rose-800">
+                                    <AlertCircle className="w-3.5 h-3.5 text-rose-700" />
+                                    No aprobado
+                                  </span>
+                                )}
+                                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                                  Mínimo para aprobar: {reqThreshold}%
+                                </span>
+                                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                                  Intento {speakingAttempts} de 3
+                                </span>
+                              </div>
+
+                              <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
+                                {speakingEvaluation.feedback}
+                              </h3>
+                            </div>
+                          </div>
+
+                          {/* Barra de progreso comparativa: porcentaje obtenido vs umbral mínimo requerido */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-semibold">
+                              <span className="text-slate-700">
+                                Tu puntuación: <strong>{speakingEvaluation.score}%</strong>
+                              </span>
+                              <span className="text-slate-600">
+                                Requisito mínimo: <strong>{reqThreshold}%</strong>
+                              </span>
+                            </div>
+                            <div className="relative h-3 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${
+                                  isApproved ? "bg-[#39A900]" : speakingEvaluation.score >= 45 ? "bg-amber-500" : "bg-rose-500"
+                                }`}
+                                style={{ width: `${Math.min(Math.max(speakingEvaluation.score, 0), 100)}%` }}
+                              />
+                              <div
+                                className="absolute top-0 bottom-0 w-0.5 bg-slate-900/70"
+                                style={{ left: `${reqThreshold}%` }}
+                                title={`Umbral mínimo para aprobar: ${reqThreshold}%`}
+                              />
+                            </div>
+                          </div>
                         </div>
-
-                        <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">
-                          {speakingEvaluation.feedback}
-                        </h3>
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     {/* Comparación Fonética: Detectado vs Esperado */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -1737,18 +1967,18 @@ export function QuizPage() {
                       </div>
                     )}
 
-                    {/* Regla de Validación Estricta: Progresión Condicionada */}
-                    {speakingEvaluation.score < 70 && speakingAttempts < 3 ? (
+                    {/* Progresión según umbral mínimo de pronunciación */}
+                    {speakingEvaluation.score < (speakingEvaluation.pass_threshold ?? currentQuestion.passThreshold ?? 70) && speakingAttempts < 3 ? (
                       <div className="space-y-3.5 pt-1">
                         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-amber-900 flex items-start gap-3 shadow-xs">
                           <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" strokeWidth={2} />
                           <div className="text-xs leading-relaxed space-y-1">
                             <p className="font-bold text-amber-900 text-sm">
-                              Umbral mínimo no alcanzado ({speakingEvaluation.score}% obtenido / 70% requerido)
+                              Puntaje insuficiente ({speakingEvaluation.score}% obtenido / {speakingEvaluation.pass_threshold ?? currentQuestion.passThreshold ?? 70}% requerido para aprobar)
                             </p>
                             <p className="text-amber-800/90">
-                              Para superar la evaluación debes lograr al menos el <strong>70% de precisión</strong>.
-                              Escucha nuevamente el modelo nativo y vuelve a pronunciar la palabra con calma.
+                              Para aprobar este ítem necesitas al menos <strong>{speakingEvaluation.pass_threshold ?? currentQuestion.passThreshold ?? 70}%</strong>.
+                              Escucha el audio del diccionario y vuelve a pronunciar la palabra con calma.
                             </p>
                           </div>
                         </div>
@@ -1761,7 +1991,7 @@ export function QuizPage() {
                             className="w-full sm:w-auto px-5 py-3.5 bg-sena-blue/10 hover:bg-sena-blue/20 text-sena-blue rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2 cursor-pointer shadow-2xs"
                           >
                             <Volume2 className="w-4 h-4" strokeWidth={1.8} />
-                            <span>Reescuchar Modelo</span>
+                            <span>Escuchar audio nuevamente</span>
                           </button>
 
                           <button
@@ -1770,7 +2000,7 @@ export function QuizPage() {
                             className="w-full flex-1 bg-sena-blue hover:bg-sena-blue/90 text-white p-3.5 rounded-xl text-sm font-semibold transition flex items-center justify-center gap-2 shadow-md cursor-pointer"
                           >
                             <RefreshCw className="w-4 h-4" strokeWidth={1.8} />
-                            <span>Reintentar Grabación (Intento {speakingAttempts + 1} de 3)</span>
+                            <span>Reintentar grabación (Intento {speakingAttempts + 1} de 3)</span>
                           </button>
                         </div>
                       </div>
@@ -1798,6 +2028,106 @@ export function QuizPage() {
                   </motion.div>
                 )}
               </div>
+            ) : currentQuestion.type === "sentence_order" ? (
+              /* Dinámica estilo Duolingo: Formar la frase correcta tocando bloques de palabras */
+              <div className="px-6 lg:px-8 pb-6 lg:pb-8 space-y-5">
+                {mediaError && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="rounded-2xl bg-rose-50 border border-rose-200/90 text-rose-800 px-4 py-3 text-sm flex items-center gap-2.5 shadow-2xs"
+                  >
+                    <AlertCircle className="w-5 h-5 flex-shrink-0 text-rose-600" strokeWidth={2} />
+                    <span className="font-medium">{mediaError}</span>
+                  </motion.div>
+                )}
+
+                {/* Bandeja de frase construida */}
+                <div
+                  className={`min-h-[84px] p-4 rounded-2xl border-2 border-dashed flex flex-wrap gap-2 items-center transition-colors ${
+                    answerState === "correct"
+                      ? "border-emerald-400 bg-emerald-50/70"
+                      : answerState === "incorrect"
+                      ? "border-rose-400 bg-rose-50/70"
+                      : "border-slate-300 bg-slate-50/80"
+                  }`}
+                >
+                  {orderedTokenIndices.length === 0 ? (
+                    <span className="text-sm text-slate-400 font-medium">
+                      Toca las palabras de abajo en orden para armar la frase aquí...
+                    </span>
+                  ) : (
+                    orderedTokenIndices.map((tokenIdx, pos) => (
+                      <motion.button
+                        key={`placed-${tokenIdx}-${pos}`}
+                        type="button"
+                        layout
+                        disabled={answerState !== "idle"}
+                        onClick={() => handleRemoveSentenceToken(pos)}
+                        className={`px-3.5 py-2 rounded-xl text-sm sm:text-base font-bold shadow-xs transition-colors ${
+                          answerState === "correct"
+                            ? "bg-emerald-600 text-white"
+                            : answerState === "incorrect"
+                            ? "bg-rose-600 text-white"
+                            : "bg-[#00324D] hover:bg-[#00466b] text-white cursor-pointer"
+                        }`}
+                        title={answerState === "idle" ? "Toca para devolver esta palabra" : undefined}
+                      >
+                        {(currentQuestion.tokens || [])[tokenIdx]}
+                      </motion.button>
+                    ))
+                  )}
+                </div>
+
+                {/* Banco de palabras disponibles */}
+                <div className="flex flex-wrap gap-2.5 justify-center py-2">
+                  {(currentQuestion.tokens || []).map((token, idx) => {
+                    const isUsed = orderedTokenIndices.includes(idx);
+                    return (
+                      <motion.button
+                        key={`bank-${token}-${idx}`}
+                        type="button"
+                        disabled={isUsed || answerState !== "idle"}
+                        onClick={() => handleAddSentenceToken(idx)}
+                        whileHover={!isUsed && answerState === "idle" ? { y: -2 } : {}}
+                        whileTap={!isUsed && answerState === "idle" ? { scale: 0.96 } : {}}
+                        className={`px-4 py-2.5 rounded-xl text-sm sm:text-base font-semibold border-2 transition-all ${
+                          isUsed
+                            ? "opacity-25 bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed"
+                            : "bg-white border-slate-200 border-b-4 text-slate-800 hover:border-[#39A900] hover:bg-emerald-50/60 cursor-pointer shadow-2xs"
+                        }`}
+                      >
+                        {token}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+
+                {/* Controles: Limpiar y Comprobar */}
+                {answerState === "idle" && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={handleResetSentenceOrder}
+                      disabled={orderedTokenIndices.length === 0}
+                      className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 text-sm font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" strokeWidth={1.8} />
+                      <span>Limpiar</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSentenceOrderSubmit}
+                      disabled={orderedTokenIndices.length !== (currentQuestion.tokens || []).length}
+                      className="px-6 py-3 rounded-xl bg-[#39A900] hover:bg-[#2e8600] disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm sm:text-base font-bold inline-flex items-center gap-2 shadow-md transition cursor-pointer"
+                    >
+                      <Check className="w-4 h-4" strokeWidth={2} />
+                      <span>Comprobar frase</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : currentQuestion.type === "writing" ? (
               <div className="px-6 lg:px-8 pb-6 lg:pb-8">
                 {mediaError && (
@@ -1811,40 +2141,63 @@ export function QuizPage() {
                   </motion.div>
                 )}
 
-                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 shadow-xs">
-                  <div className="mb-3">
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-5 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold uppercase tracking-wider text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-md inline-flex items-center gap-1.5">
                       <PenTool className="w-3.5 h-3.5 text-emerald-700" strokeWidth={1.8} />
-                      Escribe el término técnico en inglés
+                      Producción Escrita Guiada ({currentQuestion.level})
+                    </span>
+                    <span className="text-xs font-semibold text-slate-600">
+                      Palabras:{" "}
+                      <strong
+                        className={
+                          writingAnswer.trim().split(/\s+/).filter(Boolean).length >= (currentQuestion.rubric?.minWords || 8)
+                            ? "text-emerald-700"
+                            : "text-amber-700"
+                        }
+                      >
+                        {writingAnswer.trim() ? writingAnswer.trim().split(/\s+/).filter(Boolean).length : 0}
+                      </strong>{" "}
+                      / mín. {currentQuestion.rubric?.minWords || 8}
                     </span>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <input
-                      type="text"
-                      value={writingAnswer}
-                      onChange={(event) => {
-                        setWritingAnswer(event.target.value);
-                        setMediaError(null);
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && writingAnswer.trim() && answerState === "idle") {
-                          handleWritingComplete();
-                        }
-                      }}
-                      disabled={answerState !== "idle"}
-                      className="flex-1 rounded-xl border border-slate-300 bg-white px-4 py-3.5 text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 disabled:bg-slate-100 text-base font-semibold shadow-inner"
-                      placeholder="Escribe el término técnico exacto (ej. Input, Database...)"
-                      autoFocus
-                    />
+                  {currentQuestion.rubric?.keywords && currentQuestion.rubric.keywords.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500">Vocabulario sugerido:</span>
+                      {currentQuestion.rubric.keywords.slice(0, 6).map((kw) => (
+                        <span
+                          key={kw}
+                          className="text-[11px] px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700 font-medium"
+                        >
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <textarea
+                    rows={3}
+                    value={writingAnswer}
+                    onChange={(event) => {
+                      setWritingAnswer(event.target.value);
+                      setMediaError(null);
+                    }}
+                    disabled={answerState !== "idle"}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 disabled:bg-slate-100 text-sm sm:text-base font-medium shadow-inner resize-y"
+                    placeholder="Redacta tu respuesta técnica en inglés siguiendo las indicaciones del enunciado..."
+                    autoFocus
+                  />
+
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       onClick={handleWritingComplete}
                       disabled={answerState !== "idle" || !writingAnswer.trim()}
-                      className="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 flex-shrink-0 cursor-pointer"
+                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-md transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Check className="w-4 h-4" strokeWidth={1.8} />
-                      <span>Comprobar</span>
+                      <span>Evaluar y Guardar Respuesta</span>
                     </button>
                   </div>
                 </div>
@@ -1908,8 +2261,10 @@ export function QuizPage() {
                         <Check className="w-6 h-6 text-white" strokeWidth={2} />
                       </div>
                       <div>
-                        <span className="text-base sm:text-lg font-bold block">Respuesta guardada con éxito</span>
-                        <span className="text-xs text-white/85">Procesada correctamente en el sistema de evaluación.</span>
+                        <span className="text-base sm:text-lg font-bold block">Respuesta evaluada y guardada</span>
+                        <span className="text-xs text-white/90">
+                          {lastWritingFeedback || "Procesada correctamente en el sistema de evaluación."}
+                        </span>
                       </div>
                     </div>
                   ) : (
@@ -1920,12 +2275,26 @@ export function QuizPage() {
                       <div>
                         <p className="font-bold text-base mb-0.5">Respuesta incorrecta</p>
                         <p className="text-white/90 text-xs sm:text-sm">
-                          La opción correcta era:{" "}
-                          <strong className="underline underline-offset-2 bg-white/20 px-2 py-0.5 rounded-md ml-1 font-semibold">
-                            {currentQuestion.options && currentQuestion.correctAnswer !== undefined
-                              ? currentQuestion.options[currentQuestion.correctAnswer]
-                              : "Opción válida"}
-                          </strong>
+                          {currentQuestion.type === "sentence_order" ? (
+                            <>
+                              Frase correcta:{" "}
+                              <strong className="underline underline-offset-2 bg-white/20 px-2 py-0.5 rounded-md ml-1 font-semibold">
+                                {currentQuestion.correctAnswerText || "Frase correcta"}
+                              </strong>
+                              {currentQuestion.explanation && (
+                                <span className="block mt-1 text-white/85">{currentQuestion.explanation}</span>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              La opción correcta era:{" "}
+                              <strong className="underline underline-offset-2 bg-white/20 px-2 py-0.5 rounded-md ml-1 font-semibold">
+                                {currentQuestion.options && typeof currentQuestion.correctAnswer === "number"
+                                  ? currentQuestion.options[currentQuestion.correctAnswer]
+                                  : (currentQuestion.correctAnswerText || "Opción válida")}
+                              </strong>
+                            </>
+                          )}
                         </p>
                       </div>
                     </div>

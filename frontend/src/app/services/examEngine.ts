@@ -15,14 +15,17 @@ import { questionsB1 } from "../data/questionsB1";
 import { questionsB2 } from "../data/questionsB2";
 
 export type CEFRLevel = "A1" | "A2" | "B1" | "B2";
-export type Competency = "Reading" | "Writing" | "Speaking" | "Listening";
+export type Competency = "Listening" | "Speaking" | "Writing" | "Reading" | "Grammar";
+export const EXAM_COMPETENCIES: Competency[] = ["Listening", "Speaking", "Writing", "Reading", "Grammar"];
+export const SPEAKING_PASS_THRESHOLD = 70;
 export type DifficultyTier = "Easy" | "Medium" | "Hard";
-export type QuestionType = "multiple" | "writing" | "speaking" | "listening";
+export type QuestionType = "multiple" | "writing" | "speaking" | "listening" | "sentence_order";
 
 export interface WritingRubric {
   minWords: number;
   keywords: string[];
   expectedTopics?: string[];
+  expectedStructures?: string[];
 }
 
 export interface UnifiedQuestion {
@@ -35,7 +38,11 @@ export interface UnifiedQuestion {
   prompt?: string;
   audio?: string;
   options?: string[];
-  correctAnswer?: number;
+  tokens?: string[];
+  explanation?: string;
+  passThreshold?: number;
+  correctAnswer?: number | string;
+  correctAnswerText?: string;
   difficulty: number; // 1 a 10
   difficultyTier: DifficultyTier;
   category: string;
@@ -43,6 +50,7 @@ export interface UnifiedQuestion {
   wordId?: string;
   definition?: string;
   image?: string;
+  video?: string;
   isDictionaryTerm?: boolean;
 }
 
@@ -155,27 +163,32 @@ export function buildUnifiedQuestionBank(dictionaryQuestions?: any[]): UnifiedQu
       const rawComp = (dq.competency || dq.competence || "").toLowerCase();
       const qText = (dq.question || "").toLowerCase();
 
-      // FASE 1: Reclasificación pedagógica oficial SENA
-      // READING = Vocabulario técnico, definiciones conceptuales ("What technical term..."), comprensión lectora
-      // WRITING = Gramática, sintaxis (Sentence Ordering), morfología en contexto, sinónimos técnicos
-      if (
-        dq.type === "writing" ||
-        rawComp === "writing" ||
-        cat.includes("writing") ||
+      // Clasificación explícita en las competencias del examen:
+      // Listening, Speaking (Pronunciación), Writing, Reading y Grammar (incluye ordenar frases tipo Duolingo)
+      if (dq.type === "sentence_order") {
+        comp = "Grammar";
+      } else if (dq.type === "listening" || rawComp.includes("listen") || cat.includes("listening")) {
+        comp = "Listening";
+      } else if (dq.type === "speaking" || rawComp.includes("speak") || cat.includes("speaking") || cat.includes("pronunci")) {
+        comp = "Speaking";
+      } else if (dq.type === "writing" || (rawComp === "writing" && dq.type !== "multiple")) {
+        comp = "Writing";
+      } else if (
+        rawComp === "grammar" ||
+        cat.includes("grammar") ||
+        cat.includes("gramática") ||
         cat.includes("sintaxis") ||
         cat.includes("morfología") ||
         cat.includes("morfol") ||
         cat.includes("sinónimo") ||
         cat.includes("synonym") ||
         qText.includes("order the sentence") ||
+        qText.includes("order the words") ||
+        qText.includes("ordena las palabras") ||
         qText.includes("correct grammatical form") ||
         qText.includes("which technical synonym")
       ) {
-        comp = "Writing";
-      } else if (dq.type === "speaking" || rawComp.includes("speak") || cat.includes("speaking")) {
-        comp = "Speaking";
-      } else if (dq.type === "listening" || rawComp.includes("listen") || cat.includes("listening")) {
-        comp = "Listening";
+        comp = "Grammar";
       } else {
         comp = "Reading";
       }
@@ -190,7 +203,11 @@ export function buildUnifiedQuestionBank(dictionaryQuestions?: any[]): UnifiedQu
         prompt: dq.prompt,
         audio: dq.audio,
         options: dq.options,
+        tokens: Array.isArray(dq.tokens) ? dq.tokens : undefined,
+        explanation: dq.explanation,
+        passThreshold: dq.passThreshold ?? (dq.type === "speaking" ? SPEAKING_PASS_THRESHOLD : undefined),
         correctAnswer: dq.correctAnswer,
+        correctAnswerText: dq.correctAnswerText || dq.correct_answer,
         difficulty: diff,
         difficultyTier: dq.difficultyTier || getDifficultyTier(diff),
         category: dq.category || `${comp} - Vocabulario Técnico`,
@@ -198,7 +215,7 @@ export function buildUnifiedQuestionBank(dictionaryQuestions?: any[]): UnifiedQu
         wordId: dq.wordId || dq.word,
         definition: dq.definition,
         image: dq.image,
-        isDictionaryTerm: true,
+        isDictionaryTerm: dq.isDictionaryTerm !== false,
       });
     });
 
@@ -378,7 +395,10 @@ export function buildUnifiedQuestionBank(dictionaryQuestions?: any[]): UnifiedQu
 }
 
 /**
- * Evaluación semántica basada en rúbrica para respuestas abiertas de Writing.
+ * Evaluación robusta por rúbrica para respuestas abiertas de Writing:
+ * 1. Longitud mínima y contenido real (hasta 30%)
+ * 2. Relevancia léxica / palabras clave del enunciado y término objetivo (hasta 40%)
+ * 3. Estructura gramatical básica y estructuras esperadas por nivel (hasta 30%)
  */
 export function evaluateWritingSubmission(
   answerText: string,
@@ -392,9 +412,13 @@ export function evaluateWritingSubmission(
 
   const lower = text.toLowerCase();
   const cleanedTarget = (targetWord || "").toLowerCase().trim();
+  const words = text.split(/\s+/).filter((w) => /[a-zA-Z0-9]/.test(w));
+  const wordCount = words.length;
+  const uniqueWords = new Set(words.map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean));
+  const minRequired = rubric?.minWords || 10;
 
-  // 1. Coincidencia léxica exacta o frase directa (100% de puntaje)
-  if (cleanedTarget && (lower === cleanedTarget || lower === `the ${cleanedTarget}` || lower === `a ${cleanedTarget}` || lower === `an ${cleanedTarget}`)) {
+  // Coincidencia directa solo si la pregunta no exige redacción guiada (minWords <= 3)
+  if (minRequired <= 3 && cleanedTarget && (lower === cleanedTarget || lower === `the ${cleanedTarget}`)) {
     return {
       score: 100,
       isCorrect: true,
@@ -402,43 +426,69 @@ export function evaluateWritingSubmission(
     };
   }
 
-  const words = text.split(/\s+/).filter(Boolean);
-  const wordCount = words.length;
-  const minRequired = rubric?.minWords || 15;
+  // Detección de spam / texto repetitivo sin sentido
+  if (wordCount >= 4 && uniqueWords.size <= 2) {
+    return {
+      score: 10,
+      isCorrect: false,
+      feedback: "La respuesta repite las mismas palabras. Redacta una oración completa en inglés relacionada con el enunciado.",
+    };
+  }
 
-  // 2. Coincidencia de palabras clave y término objetivo (hasta 50%)
-  let keywordPoints = 0;
+  // 1. Longitud mínima y riqueza léxica (hasta 30%)
+  const lengthRatio = Math.min(wordCount / minRequired, 1.0);
+  const lengthPoints = Math.round(lengthRatio * 30);
+
+  // 2. Relevancia al enunciado y palabras clave técnicas (hasta 40%)
   const allKeywords = [...(rubric?.keywords || [])];
   if (cleanedTarget && !allKeywords.some((k) => k.toLowerCase() === cleanedTarget)) {
     allKeywords.push(cleanedTarget);
   }
-
+  const matchedKeywords = allKeywords.filter((kw) => lower.includes(kw.toLowerCase()));
+  let keywordPoints = 20;
   if (allKeywords.length > 0) {
-    const matched = allKeywords.filter((kw) => lower.includes(kw.toLowerCase()));
-    const matchRatio = Math.min(matched.length / Math.max(allKeywords.length * 0.4, 1), 1.0);
-    keywordPoints = Math.round(matchRatio * 50);
-  } else {
-    keywordPoints = 30;
+    const neededMatches = Math.min(3, Math.max(1, Math.ceil(allKeywords.length * 0.25)));
+    keywordPoints = Math.round(Math.min(matchedKeywords.length / neededMatches, 1.0) * 40);
   }
 
-  // 3. Longitud de la redacción técnica (hasta 35%)
-  const lengthRatio = Math.min(wordCount / minRequired, 1.0);
-  const lengthPoints = Math.round(lengthRatio * 35);
-
-  // 4. Estructura y signos básicos (hasta 15%)
+  // 3. Estructura gramatical básica + estructuras esperadas por nivel (hasta 30%)
   const hasCapital = /^[A-Z]/.test(text);
   const hasPunctuation = /[.!?]$/.test(text);
-  const structurePoints = (hasCapital ? 8 : 0) + (hasPunctuation ? 7 : 0);
+  const hasClauseStructure =
+    wordCount >= 4 &&
+    /\b(is|are|was|were|be|can|must|should|would|will|has|have|do|does|uses?|stores?|checks?|wears?|measures?|tests?|edits?|fixes?|protects?|prevents?|inspects?|tightens?|monitors?|runs?|organizes?|helps?|keeps?|creates?|requires?|[a-z]+ed|[a-z]+ing)\b/i.test(lower);
+
+  let structureBonus = (hasCapital ? 6 : 0) + (hasPunctuation ? 6 : 0) + (hasClauseStructure ? 10 : 0);
+  const expected = rubric?.expectedStructures || [];
+  let levelGrammarOk = true;
+  if (expected.includes("second_conditional")) {
+    levelGrammarOk = /\bif\b/.test(lower) && /\bwould\b/.test(lower);
+    structureBonus += levelGrammarOk ? 8 : 0;
+  } else if (expected.includes("passive_or_connector")) {
+    levelGrammarOk =
+      /\b(is|are|was|were)\s+\w+ed\b/.test(lower) ||
+      /\b(because|before|after|than|better|faster|more|when|while)\b/.test(lower);
+    structureBonus += levelGrammarOk ? 8 : 0;
+  } else if (expected.includes("modal_or_present")) {
+    levelGrammarOk = /\b(must|should|can|always|usually|daily|before|because)\b/.test(lower) || hasClauseStructure;
+    structureBonus += levelGrammarOk ? 8 : 0;
+  } else {
+    structureBonus += hasClauseStructure ? 8 : 0;
+  }
+  const structurePoints = Math.min(structureBonus, 30);
 
   const totalScore = Math.min(lengthPoints + keywordPoints + structurePoints, 100);
-  const isCorrect = totalScore >= 55;
+  const isCorrect = totalScore >= 60;
 
-  let feedback = `Palabras ingresadas: ${wordCount}/${minRequired}. `;
-  if (isCorrect) {
-    feedback += `Buen uso de vocabulario y estructura técnica (${totalScore}%).`;
-  } else {
-    feedback += `Se recomienda incluir el término "${targetWord || 'técnico'}" y ampliar la explicación técnica en inglés (${totalScore}%).`;
-  }
+  const hints: string[] = [];
+  if (wordCount < minRequired) hints.push(`amplía a al menos ${minRequired} palabras`);
+  if (matchedKeywords.length === 0 && targetWord) hints.push(`incluye vocabulario clave como "${targetWord}"`);
+  if (!hasCapital || !hasPunctuation) hints.push("cuida mayúscula inicial y punto final");
+  if (!levelGrammarOk) hints.push("incorpora la estructura gramatical sugerida para este nivel");
+
+  const feedback = isCorrect
+    ? `Buena producción escrita (${totalScore}%). Palabras: ${wordCount}/${minRequired}. Vocabulario clave detectado: ${matchedKeywords.slice(0, 4).join(", ") || "adecuado"}.`
+    : `Puntaje obtenido: ${totalScore}% (${wordCount}/${minRequired} palabras). Recomendación: ${hints.join("; ") || "desarrolla una oración técnica completa en inglés"}.`;
 
   return { score: totalScore, isCorrect, feedback };
 }
@@ -557,49 +607,58 @@ export class ExamEngine {
       this.unlockedLevels.push(level);
     }
 
-    // Filtrar preguntas del nivel y dar prioridad activa a los términos del Diccionario ADSO de forma aleatoria
-    const levelPool = this.allQuestions.filter((q) => q.level === level);
-    const dictPool = shuffleArray(levelPool.filter((q) => q.isDictionaryTerm));
-    const basePool = shuffleArray(levelPool.filter((q) => !q.isDictionaryTerm));
-
+    const usedKeys = new Set(this.answers.map((a) => a.uniqueKey));
+    const levelPool = shuffleArray(this.allQuestions.filter((q) => q.level === level && !usedKeys.has(q.uniqueKey)));
+    const fallbackAllPool = shuffleArray(this.allQuestions.filter((q) => !usedKeys.has(q.uniqueKey)));
     const selected: UnifiedQuestion[] = [];
 
-    // Priorizar variedad de competencias desde el Diccionario ADSO de forma aleatoria
-    const dictListening = shuffleArray(dictPool.filter((q) => q.competency === "Listening"));
-    const dictSpeaking = shuffleArray(dictPool.filter((q) => q.type === "speaking" || q.competency === "Speaking"));
-    const dictWriting = shuffleArray(dictPool.filter((q) => q.type === "writing" || q.competency === "Writing"));
-    const dictReading = shuffleArray(dictPool.filter((q) => q.competency === "Reading"));
+    // Garantizar al menos 1 pregunta de CADA habilidad en el nivel:
+    // Listening, Speaking (Pronunciación), Writing, Reading y Grammar (priorizando dinámica estilo Duolingo: sentence_order)
+    for (const skill of EXAM_COMPETENCIES) {
+      if (skill === "Grammar") {
+        const orderFromLevel = levelPool.find(
+          (q) => q.type === "sentence_order" && !selected.some((s) => s.uniqueKey === q.uniqueKey)
+        );
+        if (orderFromLevel) {
+          selected.push(orderFromLevel);
+          continue;
+        }
+        const orderFromAny = fallbackAllPool.find(
+          (q) => q.type === "sentence_order" && !selected.some((s) => s.uniqueKey === q.uniqueKey)
+        );
+        if (orderFromAny) {
+          selected.push({ ...orderFromAny, level, uniqueKey: `${orderFromAny.uniqueKey}-${level}` });
+          continue;
+        }
+      }
 
-    if (dictListening.length > 0) selected.push(dictListening[0]);
-    if (dictSpeaking.length > 0) selected.push(dictSpeaking[0]);
-    if (dictWriting.length > 0) selected.push(dictWriting[0]);
-    if (dictReading.length > 0 && !selected.some((s) => s.uniqueKey === dictReading[0].uniqueKey)) {
-      selected.push(dictReading[0]);
+      const fromLevel = levelPool.find(
+        (q) => q.competency === skill && !selected.some((s) => s.uniqueKey === q.uniqueKey)
+      );
+      if (fromLevel) {
+        selected.push(fromLevel);
+        continue;
+      }
+      const fromAny = fallbackAllPool.find(
+        (q) => q.competency === skill && !selected.some((s) => s.uniqueKey === q.uniqueKey)
+      );
+      if (fromAny) {
+        selected.push({ ...fromAny, level, uniqueKey: `${fromAny.uniqueKey}-${level}` });
+      }
     }
 
-    // Si aún faltan preguntas para el cupo del nivel, completar con el pool combinado barajado
-    const combinedFallback = shuffleArray([...dictPool, ...basePool]);
-    for (const q of combinedFallback) {
+    // Completar hasta QUESTIONS_PER_LEVEL (6 preguntas) priorizando Reading / Grammar / Listening del nivel
+    const extras = shuffleArray([...levelPool, ...fallbackAllPool]).filter(
+      (q) => q.competency !== "Speaking"
+    );
+    for (const q of extras) {
       if (selected.length >= this.QUESTIONS_PER_LEVEL) break;
       if (!selected.some((s) => s.uniqueKey === q.uniqueKey)) {
-        selected.push(q);
+        selected.push(q.level === level ? q : { ...q, level, uniqueKey: `${q.uniqueKey}-${level}` });
       }
     }
 
-    if (selected.length < this.QUESTIONS_PER_LEVEL && dictPool.length > 0) {
-      let cycleIdx = 0;
-      while (selected.length < this.QUESTIONS_PER_LEVEL && cycleIdx < dictPool.length * 3) {
-        const item = dictPool[cycleIdx % dictPool.length];
-        selected.push({ ...item, uniqueKey: `${item.uniqueKey}-rep-${selected.length}` });
-        cycleIdx++;
-      }
-    }
-
-    // Barajar aleatoriamente la lista de preguntas para que cada sesión y nivel comience con una pregunta distinta
-    const randomizedQuestions = shuffleArray(selected);
-    randomizedQuestions.sort(() => Math.random() - 0.5);
-
-    this.currentLevelQuestionList = randomizedQuestions;
+    this.currentLevelQuestionList = shuffleArray(selected);
     this.currentQuestionIndex = 0;
   }
 
@@ -674,7 +733,62 @@ export class ExamEngine {
   }
 
   /**
-   * Registra una respuesta de escritura con rúbrica semántica
+   * Registra una respuesta de dinámica estilo Duolingo (formar la frase correcta ordenando bloques)
+   */
+  public submitSentenceOrderAnswer(selectedTokens: string[]): UserAnswerRecord {
+    const q = this.getCurrentQuestion();
+    if (!q) throw new Error("No hay pregunta activa.");
+
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[.,!?;:]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const assembled = selectedTokens.join(" ").trim();
+    const expected = (q.correctAnswerText || (typeof q.correctAnswer === "string" ? q.correctAnswer : "") || "").trim();
+    const isCorrect = Boolean(assembled && expected && norm(assembled) === norm(expected));
+
+    if (isCorrect) {
+      this.streak += 1;
+    } else {
+      this.streak = 0;
+    }
+
+    const feedback = isCorrect
+      ? `¡Frase correcta! ${q.explanation || ""}`.trim()
+      : `La frase correcta es: "${expected}". ${q.explanation || ""}`.trim();
+
+    const record: UserAnswerRecord = {
+      questionId: q.id,
+      uniqueKey: q.uniqueKey,
+      question: q.question,
+      level: q.level,
+      competency: "Grammar",
+      difficultyTier: q.difficultyTier,
+      difficultyNumber: q.difficulty,
+      type: "sentence_order",
+      userAnswerText: assembled || "INCORRECTO / SIN RESPONDER",
+      correctAnswerText: expected || "Oración correcta",
+      isUnanswered: !assembled,
+      isCorrect,
+      scoreAwarded: isCorrect ? 100 : 0,
+      rubricFeedback: feedback,
+      category: q.category,
+      timestamp: Date.now(),
+      wordId: q.wordId,
+      definition: q.definition,
+      image: q.image,
+      isDictionaryTerm: q.isDictionaryTerm,
+    };
+
+    this.answers.push(record);
+    return record;
+  }
+
+  /**
+   * Registra una respuesta de escritura con rúbrica
    */
   public submitWritingAnswer(text: string): UserAnswerRecord {
     const q = this.getCurrentQuestion();
@@ -774,8 +888,8 @@ export class ExamEngine {
     const answered = levelAnswers.length;
     const correct = levelAnswers.filter((a) => a.isCorrect).length;
 
-    // Ponderación por macro-habilidades activas en este nivel
-    const levelComps = (["Reading", "Writing", "Speaking", "Listening"] as Competency[]).filter(
+    // Ponderación por las 4 competencias activas del examen (Listening, Writing, Reading, Grammar)
+    const levelComps = EXAM_COMPETENCIES.filter(
       (c) => levelAnswers.some((a) => a.competency === c)
     );
 
@@ -839,14 +953,15 @@ export class ExamEngine {
     const plannedLevelQuestions = Math.max(this.currentLevelQuestionList.length, this.QUESTIONS_PER_LEVEL);
     const effectiveTotalQuestions = isAbandoned ? Math.max(plannedLevelQuestions, totalAnswered) : Math.max(totalAnswered, 1);
 
-    // Calcular puntajes por competencia (4 macro-habilidades oficiales)
+    // Calcular puntajes desglosados por las 4 competencias del examen: Listening, Writing, Reading y Grammar
     const compScores: Record<Competency, number> = {
-      Reading: 0,
-      Writing: 0,
-      Speaking: 0,
       Listening: 0,
+      Writing: 0,
+      Reading: 0,
+      Grammar: 0,
+      Speaking: 0,
     };
-    (["Reading", "Writing", "Speaking", "Listening"] as Competency[]).forEach((c) => {
+    ([...EXAM_COMPETENCIES, "Speaking"] as Competency[]).forEach((c) => {
       const cAnswers = this.answers.filter((a) => a.competency === c);
       if (cAnswers.length > 0) {
         const sum = cAnswers.reduce((acc, curr) => acc + curr.scoreAwarded, 0);
@@ -854,10 +969,8 @@ export class ExamEngine {
       }
     });
 
-    // Ponderación global por HABILIDAD (Listening, Speaking, Reading, Writing):
-    // Evita que un solo fallo en una categoría suelta de 1 pregunta hunda el resultado (ej. 58%),
-    // el puntaje global es la media ponderada de las macro-habilidades evaluadas.
-    const activeCompetencies = (["Reading", "Writing", "Speaking", "Listening"] as Competency[]).filter(
+    // Ponderación global equitativa entre las competencias evaluadas (Listening, Writing, Reading, Grammar)
+    const activeCompetencies = EXAM_COMPETENCIES.filter(
       (c) => this.answers.some((a) => a.competency === c)
     );
 
@@ -874,12 +987,12 @@ export class ExamEngine {
       overallScore = Math.round(overallScore * completionRatio);
     }
 
-    // Calcular puntajes por nivel CEFR ponderando también por macro-habilidades
+    // Calcular puntajes por nivel CEFR ponderando las 4 competencias del nivel
     const levelScores: Record<CEFRLevel, number> = { A1: 0, A2: 0, B1: 0, B2: 0 };
     (["A1", "A2", "B1", "B2"] as CEFRLevel[]).forEach((lvl) => {
       const lvlAnswers = this.answers.filter((a) => a.level === lvl);
       if (lvlAnswers.length > 0) {
-        const lvlComps = (["Reading", "Writing", "Speaking", "Listening"] as Competency[]).filter(
+        const lvlComps = EXAM_COMPETENCIES.filter(
           (c) => lvlAnswers.some((a) => a.competency === c)
         );
         if (lvlComps.length > 0) {
@@ -972,11 +1085,11 @@ export class ExamEngine {
     const masteredTerms = Array.from(masteredTermsSet);
     const reinforceTerms = Array.from(reinforceTermsMap.values()).filter((t) => !masteredTermsSet.has(t.wordId));
 
-    // Feedback automático
+    // Feedback resumen
     const feedbackLines = [
       `Resultado global: ${overallScore}% en nivel CEFR ${finalLevel} (${character}).`,
-      `Competencias: Lectura ${compScores.Reading}%, Escritura ${compScores.Writing}%, Habla ${compScores.Speaking}%, Escucha ${compScores.Listening}%.`,
-      `Términos técnicos ADSO dominados: ${masteredTerms.length}.`,
+      `Desglose por habilidades: Listening ${compScores.Listening}%, Speaking ${compScores.Speaking}%, Writing ${compScores.Writing}%, Reading ${compScores.Reading}%, Grammar ${compScores.Grammar}%.`,
+      `Términos técnicos dominados: ${masteredTerms.length}.`,
     ];
     if (reinforceTerms.length > 0) {
       feedbackLines.push(`Términos a reforzar: ${reinforceTerms.map(t => t.wordId).join(", ")}.`);

@@ -150,4 +150,4 @@ docs/
 └── WorkLex_Arquitectura_Tecnica_SENA.docx
 ```
 
-</details>
+</details

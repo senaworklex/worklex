@@ -1,6 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { IconSettings, IconCode, IconMovie, IconVolume, IconPlayerPause } from '@tabler/icons-react';
-import { resolveMediaUrl } from '../services/api';
+import {
+  IconSettings,
+  IconCode,
+  IconMovie,
+  IconVolume,
+  IconPlayerPause,
+  IconBook,
+  IconPencil,
+  IconLayersSubtract,
+} from '@tabler/icons-react';
+import { resolveMediaUrl, resolveOptimizedImageUrl, hasRealMinioAudio } from '../services/api';
 
 export const getProgramTitle = (termProg?: string, selected?: string) => {
   const p = (termProg || selected || '').toLowerCase();
@@ -9,6 +18,27 @@ export const getProgramTitle = (termProg?: string, selected?: string) => {
   if (p.includes('software') || p.includes('adso')) return 'Análisis y Desarrollo de Software';
   return termProg || selected || 'Formación Técnica';
 };
+
+export function inferThematicCategory(word: string, def: string, prog: string): string {
+  const txt = `${word} ${def} ${prog}`.toLowerCase();
+  if (prog.toLowerCase().includes('mecanic') || prog.toLowerCase().includes('mecánica')) {
+    if (/(caliper|micrometer|gauge|tolerance|vernier|measure|calibrat)/.test(txt)) return 'Medición y Precisión';
+    if (/(brake|hydraulic|piston|valve|clutch|coolant|radiator|engine|overheat|oil)/.test(txt)) return 'Motor, Frenos e Hidráulica';
+    if (/(multimeter|battery|alternator|voltage|sensor|spark|circuit)/.test(txt)) return 'Electricidad y Diagnóstico';
+    if (/(safety|goggle|glove|disconnect|helmet|hazard)/.test(txt)) return 'Seguridad en Taller';
+    return 'Herramientas y Mecanizado';
+  }
+  if (prog.toLowerCase().includes('multi')) {
+    if (/(audio|sound|mix|voice|subtitle|wave|podcast)/.test(txt)) return 'Audio y Subtitulado';
+    if (/(timeline|keyframe|render|frame|video|codec|storyboard|animat)/.test(txt)) return 'Video y Animación';
+    return 'Diseño Vectorial y Color';
+  }
+  if (/(database|sql|table|query|key|index|schema|acid)/.test(txt)) return 'Bases de Datos';
+  if (/(api|http|endpoint|cloud|network|server|docker|deploy|middleware|cache|gateway)/.test(txt)) return 'Backend, APIs y Cloud';
+  if (/(auth|token|security|encrypt|vault|password|firewall)/.test(txt)) return 'Seguridad y Acceso';
+  if (/(git|commit|branch|agile|test|qa|debug|refactor|bug)/.test(txt)) return 'Pruebas y Calidad';
+  return 'Fundamentos de Software';
+}
 
 export interface DictionaryCardProps {
   term: {
@@ -37,18 +67,20 @@ export interface DictionaryCardProps {
   onPlayPronunciation?: (term: any) => void;
   onVoicePractice?: (term: any) => void;
   onOpenLightbox?: (term: any) => void;
+  onPracticeSkill?: (tab: 'grammar' | 'reading' | 'writing', term: any) => void;
   className?: string;
 }
 
 export function DictionaryCard({
   term,
   activeProgram,
+  onPracticeSkill,
   className = '',
 }: DictionaryCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const isTtsActiveRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -56,16 +88,12 @@ export function DictionaryCard({
         audioRef.current.pause();
         audioRef.current = null;
       }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      isTtsActiveRef.current = false;
     };
   }, []);
 
   const wordText = term.word || term.wordId || term.name || '';
   const rawImage = term.image_url || term.imageUrl || term.image || '';
-  const imageSrc = rawImage ? resolveMediaUrl(rawImage, 'dictionary-images') : '';
+  const imageSrc = rawImage ? resolveOptimizedImageUrl(rawImage, 480) : '';
   const rawAudio = term.audio_url || term.audioUrl || term.audio || '';
 
   // Determinar especialidad técnica según programa, ruta del asset o filtro activo
@@ -88,40 +116,9 @@ export function DictionaryCard({
     rawImgLower.includes('multi') ||
     rawAudioLower.includes('multi');
 
-  // Fallback de pronunciación nativa inmediata con SpeechSynthesis (en-US, rate = 0.88) sin bucles
-  const triggerNativeTTS = (text: string) => {
-    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setIsPlaying(false);
-      return;
-    }
-    try {
-      window.speechSynthesis.cancel();
-      isTtsActiveRef.current = true;
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'en-US';
-      utterance.rate = 0.88;
+  const handlePlayAudio = async () => {
+    setAudioNotice(null);
 
-      utterance.onstart = () => {
-        setIsPlaying(true);
-      };
-      utterance.onend = () => {
-        setIsPlaying(false);
-        isTtsActiveRef.current = false;
-      };
-      utterance.onerror = () => {
-        setIsPlaying(false);
-        isTtsActiveRef.current = false;
-      };
-
-      window.speechSynthesis.speak(utterance);
-      setIsPlaying(true);
-    } catch {
-      setIsPlaying(false);
-      isTtsActiveRef.current = false;
-    }
-  };
-
-  const handlePlayAudio = () => {
     // Si ya está reproduciendo, pausar inmediatamente (toggle Play / Pause)
     if (isPlaying) {
       if (audioRef.current) {
@@ -129,46 +126,42 @@ export function DictionaryCard({
         audioRef.current.currentTime = 0;
         audioRef.current = null;
       }
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
-      isTtsActiveRef.current = false;
       setIsPlaying(false);
       return;
     }
 
-    if (rawAudio) {
-      try {
-        const resolvedAudio = resolveMediaUrl(rawAudio, 'dictionary-audios');
-        const audio = new Audio(resolvedAudio);
-        audio.loop = false;
-        audioRef.current = audio;
-        setIsPlaying(true);
+    const candidateAudio = rawAudio || `${wordText.toLowerCase().replace(/\s+/g, '_')}.mp3`;
+    const resolvedAudio = resolveMediaUrl(candidateAudio, 'dictionary-audios');
 
-        audio.onended = () => {
-          setIsPlaying(false);
-          audioRef.current = null;
-        };
-
-        audio.onerror = () => {
-          setIsPlaying(false);
-          audioRef.current = null;
-          // Conmutación inmediata en 0ms a síntesis de voz nativa del navegador sin bucles
-          triggerNativeTTS(wordText);
-        };
-
-        audio.play().catch(() => {
-          setIsPlaying(false);
-          audioRef.current = null;
-          triggerNativeTTS(wordText);
-        });
-        return;
-      } catch {
-        triggerNativeTTS(wordText);
-        return;
-      }
+    // Reproducir exclusivamente el audio real almacenado en MinIO (sin voz robótica)
+    if (!resolvedAudio || !(await hasRealMinioAudio(resolvedAudio))) {
+      setAudioNotice('Audio no disponible en el diccionario.');
+      return;
     }
-    triggerNativeTTS(wordText);
+
+    try {
+      const audio = new Audio(resolvedAudio);
+      audio.loop = false;
+      audioRef.current = audio;
+      setIsPlaying(true);
+
+      audio.onended = () => {
+        setIsPlaying(false);
+        audioRef.current = null;
+      };
+
+      audio.onerror = () => {
+        setIsPlaying(false);
+        audioRef.current = null;
+        setAudioNotice('No se pudo cargar el audio.');
+      };
+
+      await audio.play();
+    } catch {
+      setIsPlaying(false);
+      audioRef.current = null;
+      setAudioNotice('No se pudo reproducir el audio.');
+    }
   };
 
   // Contenedor estilizado con fondo suave, inicial del término e ícono @tabler/icons-react según especialidad
@@ -192,15 +185,18 @@ export function DictionaryCard({
 
   const initialLetter = (wordText || 'T').charAt(0).toUpperCase();
   const currentProgram = term.program || activeProgram || 'Formación Técnica';
+  const thematicCategory = inferThematicCategory(wordText, term.definition || '', currentProgram);
+  const displayImageSrc =
+    imageSrc || resolveOptimizedImageUrl(`${wordText.toLowerCase().replace(/\s+/g, '_')}.png`, 480);
 
   return (
     <div className={`bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between ${className}`}>
       <div>
-        {/* Contenedor de Imagen con Resiliencia en 0ms ante 404 de MinIO */}
+        {/* Apoyo Visual Contextual (Foto MinIO o Ilustración Técnica Vectorial SVG) */}
         <div className="w-full h-36 rounded-xl overflow-hidden bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 flex items-center justify-center mb-4 relative select-none">
-          {!imgFailed && imageSrc ? (
+          {!imgFailed && displayImageSrc ? (
             <img
-              src={imageSrc}
+              src={displayImageSrc}
               alt={wordText}
               loading="lazy"
               decoding="async"
@@ -223,10 +219,13 @@ export function DictionaryCard({
             </div>
           )}
 
-          {/* Badge de Nivel CEFR flotante */}
-          <div className="absolute top-2.5 left-2.5 z-10 pointer-events-none">
+          {/* Badges de Nivel CEFR y Categoría Temática */}
+          <div className="absolute top-2.5 left-2.5 right-2.5 z-10 pointer-events-none flex items-center justify-between gap-1.5">
             <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border shadow-xs bg-white/95 dark:bg-slate-900/95 text-slate-800 dark:text-slate-200 border-slate-200/80 dark:border-slate-700 backdrop-blur-xs">
               {term.level || 'A1'}
+            </span>
+            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-900/70 text-white backdrop-blur-xs truncate max-w-[155px]">
+              {thematicCategory}
             </span>
           </div>
         </div>
@@ -244,22 +243,60 @@ export function DictionaryCard({
                 ? 'bg-amber-500 text-white animate-pulse shadow-xs ring-2 ring-amber-300'
                 : 'bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-600 dark:text-emerald-400'
             }`}
-            title={isPlaying ? 'Pausar pronunciación' : 'Escuchar pronunciación'}
+            title={isPlaying ? 'Pausar pronunciación' : 'Listening: Escuchar pronunciación'}
           >
             {isPlaying ? <IconPlayerPause size={18} /> : <IconVolume size={18} />}
           </button>
         </div>
 
         {/* Definición */}
+        {audioNotice && (
+          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800 rounded-lg px-2.5 py-1 mb-2">
+            {audioNotice}
+          </p>
+        )}
         <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-3 mb-3 leading-relaxed">
           {term.definition || `Concepto técnico clave para formación ${currentProgram}.`}
         </p>
 
         {/* Traducción al Español */}
         {(term.spanish_translation || term.spanishTranslation) && (
-          <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mb-2">
+          <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mb-3">
             ES: {term.spanish_translation || term.spanishTranslation}
           </p>
+        )}
+
+        {/* Actividades Prácticas Vinculadas por Habilidad (Reading, Writing, Gramática y Listening) */}
+        {onPracticeSkill && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-3">
+            <button
+              type="button"
+              onClick={() => onPracticeSkill('reading', term)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 text-[10px] font-semibold transition-colors cursor-pointer"
+              title="Practicar comprensión lectora técnica de este programa"
+            >
+              <IconBook size={12} />
+              Reading
+            </button>
+            <button
+              type="button"
+              onClick={() => onPracticeSkill('grammar', term)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 text-[10px] font-semibold transition-colors cursor-pointer"
+              title="Practicar orden de frases, emparejamiento y corrección de errores"
+            >
+              <IconLayersSubtract size={12} />
+              Gramática
+            </button>
+            <button
+              type="button"
+              onClick={() => onPracticeSkill('writing', term)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[10px] font-semibold transition-colors cursor-pointer"
+              title="Practicar escritura guiada por niveles"
+            >
+              <IconPencil size={12} />
+              Writing
+            </button>
+          </div>
         )}
       </div>
 
@@ -268,10 +305,10 @@ export function DictionaryCard({
         <span>
           Programa:{' '}
           <strong className="text-slate-700 dark:text-slate-300">
-            {term.program || activeProgram || 'Formación Técnica'}
+            {getProgramTitle(term.program, activeProgram)}
           </strong>
         </span>
-        <span className="font-mono text-[10px] text-slate-400">SENA CEFR</span>
+        <span className="font-mono text-[10px] text-slate-400">{term.skill || term.competence || 'CEFR'}</span>
       </div>
     </div>
   );

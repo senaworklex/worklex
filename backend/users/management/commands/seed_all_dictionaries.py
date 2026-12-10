@@ -1205,9 +1205,15 @@ class Command(BaseCommand):
             default='all',
             help='Filtrar ingesta por programa: ADSO, MECANICA, MULTIMEDIA o all (predeterminado)',
         )
+        parser.add_argument(
+            '--force',
+            action='store_true',
+            help='Fuerza la sobrescritura incluso si el programa ya tiene un catálogo cargado en PostgreSQL.',
+        )
 
     def handle(self, *args, **options):
         selected_program = options.get('program', 'all').strip().upper()
+        force_seed = bool(options.get('force', False))
         self.stdout.write(self.style.MIGRATE_HEADING("=== INICIANDO INGESTA DE LOS 3 DICCIONARIOS TÉCNICOS SENA ==="))
 
         # Asegurar buckets y permisos de lectura pública en MinIO
@@ -1232,6 +1238,14 @@ class Command(BaseCommand):
                 defaults={'description': spec['subject_description']}
             )
             self.stdout.write(self.style.SUCCESS(f"\n[PROGRAMA] {subject.subject_id} - {spec['program_name']} (Ficha: {spec['ficha_code']})"))
+
+            existing_for_prog = DigitalDictionary.objects.filter(subject=subject).count()
+            if existing_for_prog > 0 and not force_seed:
+                self.stdout.write(
+                    f"  -> {spec['subject_id']}: Catálogo ya cargado ({existing_for_prog} términos). "
+                    "Se preserva sin sobrescribir (usa --force para resembrar)."
+                )
+                continue
 
             created_count = 0
             updated_count = 0

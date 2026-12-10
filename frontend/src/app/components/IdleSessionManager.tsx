@@ -14,8 +14,8 @@ import {
 /**
  * Gestor global de inactividad de sesión para Worklex SENA.
  * - Monitorea actividad solo cuando hay un usuario autenticado.
- * - Límite: 15 minutos (900.000 ms) sin eventos click / keydown / mousemove (y scroll / touch).
- * - Modal de advertencia con cuenta regresiva a falta de 2 minutos.
+ * - Límite ampliado: 45 minutos sin eventos click / keydown / mousemove / scroll / touch para no perder progreso.
+ * - Modal de advertencia con cuenta regresiva a falta de 5 minutos.
  * - Cierre de sesión automático al expirar: sessionStorage.clear(), logout(), redirige a /login y notifica.
  */
 export function IdleSessionManager() {

@@ -24,6 +24,7 @@ from ..services.email_service import (
     send_otp_email_async,
     send_transactional_email,
     build_institutional_email_html,
+    sanitize_mail_error,
 )
 from ..authentication import resolve_db_user
 from ..middleware import execute_with_db_retry, close_broken_db_connections
@@ -203,31 +204,57 @@ def _send_otp_email(email: str, code: str, reason: str = "verificación de acces
         'Importance': 'High',
     }
 
-    try:
-        msg = EmailMultiAlternatives(
-            subject=subject,
-            body=text_content,
-            from_email=from_email,
-            to=[email],
-            reply_to=[reply_to_email],
-            headers=headers,
-        )
-        msg.attach_alternative(html_content, "text/html")
-        msg.send(fail_silently=False)
-        logger.info("[_send_otp_email] Correo OTP entregado exitosamente a %s vía EmailMultiAlternatives (remitente: %s)", email, from_email)
-        return True, "Enviado exitosamente vía EmailMultiAlternatives"
-    except Exception as exc:
-        logger.error("[_send_otp_email] Fallo al enviar vía EmailMultiAlternatives a %s: %s. Evaluando proveedores secundarios...", email, exc)
+    django_tried = False
+    email_backend = str(getattr(settings, "EMAIL_BACKEND", "") or "")
+    is_smtp_backend = "smtp" in email_backend.lower()
+    has_smtp_creds = bool(
+        str(getattr(settings, "EMAIL_HOST", "") or "").strip()
+        and str(getattr(settings, "EMAIL_HOST_USER", "") or "").strip()
+        and str(getattr(settings, "EMAIL_HOST_PASSWORD", "") or "").strip()
+    )
+
+    if (not is_smtp_backend) or has_smtp_creds:
+        django_tried = True
+        try:
+            msg = EmailMultiAlternatives(
+                subject=subject,
+                body=text_content,
+                from_email=from_email,
+                to=[email],
+                reply_to=[reply_to_email],
+                headers=headers,
+            )
+            msg.attach_alternative(html_content, "text/html")
+            msg.send(fail_silently=False)
+            logger.info("[_send_otp_email] Correo OTP entregado exitosamente a %s vía EmailMultiAlternatives", email)
+            return True, "Enviado exitosamente vía EmailMultiAlternatives"
+        except Exception as exc:
+            logger.warning(
+                "[_send_otp_email] Fallo vía EmailMultiAlternatives para %s: %s. Evaluando proveedores secundarios...",
+                email,
+                sanitize_mail_error(exc),
+            )
+    else:
+        logger.info("[_send_otp_email] SMTP sin credenciales completas; evaluando proveedores API HTTPS configurados...")
 
     try:
-        success, reason_or_err = send_otp_email_detailed(recipient_email=email, otp_code=code)
+        success, reason_or_err = send_otp_email_detailed(
+            recipient_email=email,
+            otp_code=code,
+            subject=subject,
+            text_content=text_content,
+            html_content=html_content,
+            skip_django_backend=django_tried,
+        )
+        safe_reason = sanitize_mail_error(reason_or_err)
         if success:
-            logger.info("[_send_otp_email] Correo OTP entregado a %s vía proveedor secundario (%s)", email, reason_or_err)
-            return True, reason_or_err
-        return False, reason_or_err
+            logger.info("[_send_otp_email] Correo OTP entregado a %s vía proveedor secundario (%s)", email, safe_reason)
+            return True, safe_reason
+        return False, safe_reason
     except Exception as fallback_exc:
-        logger.error("[_send_otp_email] Fallo total de despacho de correo para %s: %s", email, fallback_exc)
-        return False, str(fallback_exc)
+        safe_err = sanitize_mail_error(fallback_exc)
+        logger.error("[_send_otp_email] Fallo total de despacho de correo para %s: %s", email, safe_err)
+        return False, safe_err
 
 
 def _is_valid_email_domain(email: str) -> tuple[bool, str]:
@@ -1544,52 +1571,59 @@ class DigitalDictionaryViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, IsDictionaryAdminOrReadOnly]
 
     def get_queryset(self):
+        from ..dictionary_programs import (
+            canonical_program_key, program_q, extract_ficha_code, clean_program_name,
+        )
+
         user = self.request.user
         role = _extract_safe_role(user)
 
-        prog = self.request.query_params.get('program')
-        fch = self.request.query_params.get('ficha') or self.request.query_params.get('fichaId')
+        prog = (self.request.query_params.get('program') or '').strip()
+        fch = (self.request.query_params.get('ficha') or self.request.query_params.get('fichaId') or '').strip()
+
+        if prog.lower() in ('all', 'todos', 'todos los programas'):
+            prog = ''
+        if fch.lower() in ('all', 'todas', 'todas las fichas'):
+            fch = ''
 
         # Si no se pasó parámetro explícito y es aprendiz/instructor, usar su programa asignado
         if not prog and role not in ['ADMINISTRADOR', 'SUPERADMIN', 'ADMIN', 'COORDINADOR']:
-            prog = getattr(user, 'program', None) or getattr(user, 'active_program', None)
+            prog = str(getattr(user, 'program', None) or getattr(user, 'active_program', None) or '').strip()
 
         qs = DigitalDictionary.objects.select_related('subject').all()
 
-        if prog and str(prog).lower() not in ('all', 'todos', 'todos los programas'):
-            clean_prog = str(prog).split('(')[0].strip()
-            p_upper = clean_prog.upper()
-            if 'ADSO' in p_upper or 'SOFTWARE' in p_upper or '2670142' in p_upper:
-                qs = qs.filter(
-                    Q(program__icontains=clean_prog) |
-                    Q(program__icontains='ADSO') |
-                    Q(program__icontains='Software') |
-                    Q(subject__subject_id='ADSO') |
-                    Q(program__isnull=True) |
-                    Q(program='')
-                )
-            elif 'MECANIC' in p_upper or 'MECANICA' in p_upper or 'MECÁNICA' in p_upper or '3520681' in p_upper:
-                qs = qs.filter(
-                    Q(program__icontains=clean_prog) |
-                    Q(program__icontains='Mecanic') |
-                    Q(program__icontains='Mecánica') |
-                    Q(subject__subject_id='MECANICA')
-                )
-            elif 'MULTI' in p_upper or '2554901' in p_upper:
-                qs = qs.filter(
-                    Q(program__icontains=clean_prog) |
-                    Q(program__icontains='Multi') |
-                    Q(program__icontains='Multimedia') |
-                    Q(subject__subject_id='MULTIMEDIA')
-                )
-            else:
+        # Resolver programa canónico (ADSO / MECANICA / MULTIMEDIA) desde program o ficha
+        canon_key = canonical_program_key(prog) or canonical_program_key(fch)
+        if canon_key:
+            qs = qs.filter(program_q(canon_key))
+        elif prog:
+            clean_prog = clean_program_name(prog) or prog.split('(')[0].strip()
+            if clean_prog:
                 qs = qs.filter(
                     Q(program__icontains=clean_prog) |
                     Q(subject__description__icontains=clean_prog)
                 )
 
-        if fch and str(fch).lower() != 'all':
-            qs = qs.filter(Q(ficha__icontains=fch) | Q(ficha__in=['', None]))
+        # Filtrado por ficha: usar solo código numérico; si la ficha no tiene términos exclusivos,
+        # conservar el catálogo completo del programa homologado (ADSO / Mecánica / Multimedia)
+        ficha_code = extract_ficha_code(fch)
+        if ficha_code:
+            ficha_qs = qs.filter(
+                Q(ficha__icontains=ficha_code) | Q(ficha__isnull=True) | Q(ficha='')
+            )
+            if ficha_qs.exists() or not canon_key:
+                qs = ficha_qs
+
+        # Exclusión segura y reversible de términos sin audio real disponible en MinIO
+        include_without_audio = (
+            self.request.query_params.get('include_without_audio') or ''
+        ).strip().lower() in ('1', 'true', 'yes')
+        if not include_without_audio:
+            from ..services.storage_service import StorageService
+            qs = qs.exclude(Q(audio__isnull=True) | Q(audio=''))
+            available_audios = StorageService.list_bucket_keys('dictionary-audios')
+            if available_audios is not None:
+                qs = qs.filter(audio__in=available_audios)
 
         return qs.order_by('word_id')
 
@@ -1617,96 +1651,8 @@ class DigitalDictionaryViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='videos')
     def videos(self, request):
-        """Retorna los 3 videos didácticos homologados del programa activo con URL, título, duración y descripción."""
-        user = request.user
-        role = _extract_safe_role(user)
-        prog = request.query_params.get('program') or request.query_params.get('ficha') or ''
-        if not prog and role not in ('SUPERADMIN', 'ADMIN', 'ADMINISTRADOR', 'COORDINADOR'):
-            prog = getattr(user, 'program', '') or getattr(user, 'active_program', '') or ''
-
-        p_up = str(prog).upper()
-        if 'MECANIC' in p_up or 'MECÁNICA' in p_up or '3520681' in p_up:
-            video_list = [
-                {
-                    'id': 1,
-                    'program': 'Mecánica Industrial',
-                    'title': 'CNC Machining & Rotary Tools Terminology',
-                    'duration': '14:30',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-                    'description': 'Vocabulario técnico en inglés para operación de tornos, fresadoras y metrología industrial.',
-                },
-                {
-                    'id': 2,
-                    'program': 'Mecánica Industrial',
-                    'title': 'Tribology, Bearings & Lubrication Systems',
-                    'duration': '11:15',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
-                    'description': 'Términos clave sobre reducción de fricción, rodamientos y mantenimiento predictivo.',
-                },
-                {
-                    'id': 3,
-                    'program': 'Mecánica Industrial',
-                    'title': 'Geometric Tolerances & ISO Calibration',
-                    'duration': '16:40',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-                    'description': 'Ajustes dimensionales, calibradores Vernier, holguras y lectura de planos en inglés.',
-                },
-            ]
-        elif 'MULTI' in p_up or '2554901' in p_up or 'DISEÑO' in p_up:
-            video_list = [
-                {
-                    'id': 1,
-                    'program': 'Producción Multimedia',
-                    'title': 'Digital Compositing, Storyboards & 2D Keyframes',
-                    'duration': '13:50',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-                    'description': 'Principios de animación digital, líneas de tiempo y renderizado audiovisual en inglés.',
-                },
-                {
-                    'id': 2,
-                    'program': 'Producción Multimedia',
-                    'title': 'UI/UX Design Systems & Vector Prototyping',
-                    'duration': '17:25',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
-                    'description': 'Jerarquía visual, tipografía, wireframes interactivos y flujos de diseño.',
-                },
-                {
-                    'id': 3,
-                    'program': 'Producción Multimedia',
-                    'title': 'Audiovisual Mastering, Codecs & Aspect Ratios',
-                    'duration': '19:00',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-                    'description': 'Captura, sincronización de audio, postproducción y formatos de exportación.',
-                },
-            ]
-        else:
-            video_list = [
-                {
-                    'id': 1,
-                    'program': 'Análisis y Desarrollo de Software',
-                    'title': 'Software Development Lifecycle & Agile Terminology',
-                    'duration': '12:45',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
-                    'description': 'Vocabulario esencial del ciclo de vida del software, algoritmos y estructuras de datos.',
-                },
-                {
-                    'id': 2,
-                    'program': 'Análisis y Desarrollo de Software',
-                    'title': 'RESTful APIs, Backend Architecture & Databases',
-                    'duration': '15:20',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
-                    'description': 'Diseño de servicios backend, autenticación JWT y persistencia relacional en inglés.',
-                },
-                {
-                    'id': 3,
-                    'program': 'Análisis y Desarrollo de Software',
-                    'title': 'Git Version Control & Continuous Deployment',
-                    'duration': '18:10',
-                    'url': 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-                    'description': 'Gestión de repositorios, ramas, contenedores Docker y despliegue en producción.',
-                },
-            ]
-        return Response(video_list, status=status.HTTP_200_OK)
+        """Catálogo de videos educativos retirado: retorna lista vacía para evitar enlaces rotos."""
+        return Response([], status=status.HTTP_200_OK)
 
 
 # Alias para DictionaryViewSet
@@ -1729,38 +1675,36 @@ PASS_THRESHOLD = {
 
 def _normalize_competency(ans: dict) -> str:
     """
-    Normaliza la habilidad a una de las 4 macro-competencias institucionales:
-    Reading, Writing, Listening o Speaking.
-    - Reading = Vocabulario técnico, definiciones, comprensión de lectura.
-    - Writing = Gramática, sintaxis (orden de oración), morfología en contexto, sinónimos.
+    Normaliza la habilidad a una de las 4 competencias evaluadas del examen:
+    Listening, Writing, Reading o Grammar.
+    - Listening = Comprensión auditiva con audios técnicos de MinIO.
+    - Writing   = Producción escrita guiada (respuesta abierta evaluada por rúbrica).
+    - Grammar   = Gramática, sintaxis (ordenamiento), morfología en contexto y sinónimos.
+    - Reading   = Vocabulario técnico, definiciones y comprensión lectora.
     """
-    comp = ans.get('competency') or ans.get('competence') or ''
-    if comp:
-        comp_lower = str(comp).lower()
-        if 'read' in comp_lower or 'vocab' in comp_lower:
-            return 'Reading'
-        if 'writ' in comp_lower or 'gramm' in comp_lower or 'sintax' in comp_lower or 'morfol' in comp_lower:
-            return 'Writing'
-        if 'listen' in comp_lower or 'escucha' in comp_lower or 'audio' in comp_lower:
-            return 'Listening'
-        if 'speak' in comp_lower or 'habla' in comp_lower or 'oral' in comp_lower:
-            return 'Speaking'
-
     q_type = str(ans.get('type') or '').lower()
-    if q_type == 'speaking':
-        return 'Speaking'
     if q_type == 'listening':
         return 'Listening'
+    if q_type == 'speaking':
+        return 'Speaking'
+    if q_type == 'sentence_order':
+        return 'Grammar'
     if q_type == 'writing':
         return 'Writing'
 
+    comp = str(ans.get('competency') or ans.get('competence') or '').lower()
     cat = str(ans.get('category') or '').lower()
-    if 'speaking' in cat or 'habla' in cat:
+
+    if 'speak' in comp or 'pronunc' in comp or 'oral' in comp or 'speak' in cat or 'pronunc' in cat:
         return 'Speaking'
-    if 'listening' in cat or 'audio' in cat:
+    if 'listen' in comp or 'escucha' in comp or 'listen' in cat:
         return 'Listening'
-    if 'writing' in cat or 'sintaxis' in cat or 'gramática' in cat or 'gramatica' in cat:
+    if 'gramm' in comp or 'sintax' in comp or 'morfol' in comp or 'gram' in cat or 'sintax' in cat or 'morfol' in cat or 'sinónim' in cat or 'sinonim' in cat or 'tipo a' in cat or 'tipo b' in cat or 'tipo c' in cat or 'frase' in cat:
+        return 'Grammar'
+    if 'writ' in comp or 'escritur' in comp or 'redacc' in comp or 'writing' in cat:
         return 'Writing'
+    if 'read' in comp or 'vocab' in comp or 'read' in cat:
+        return 'Reading'
 
     return 'Reading'
 
@@ -1768,73 +1712,85 @@ def _normalize_competency(ans: dict) -> str:
 def _build_failure_breakdown(process: dict) -> dict:
     """
     Analiza las respuestas guardadas en `process` y retorna un desglose
-    ponderado por HABILIDAD (Reading, Writing, Listening, Speaking),
-    dificultad y tipo, evitando que fallos aislados en micro-categorías
-    de 1 sola pregunta distorsionen el resultado.
+    por las competencias del examen: Listening, Speaking (Pronunciación), Writing, Reading y Grammar,
+    respetando puntajes parciales (scoreAwarded) en Writing/Speaking y aciertos objetivos en opción múltiple/ordenamiento.
     """
-    user_answers = (process or {}).get('userAnswers', [])
+    user_answers = (process or {}).get('userAnswers') or (process or {}).get('answers') or []
 
     breakdown = {
         'total': len(user_answers),
         'failed': 0,
         'by_category': {},
         'by_ability': {
-            'Reading': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0},
-            'Writing': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0},
-            'Listening': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0},
-            'Speaking': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0},
+            'Listening': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0, '_score_sum': 0},
+            'Speaking': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0, '_score_sum': 0},
+            'Writing': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0, '_score_sum': 0},
+            'Reading': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0, '_score_sum': 0},
+            'Grammar': {'total': 0, 'failed': 0, 'correct': 0, 'score': 0, '_score_sum': 0},
         },
         'by_difficulty': {'Easy': {'total': 0, 'failed': 0},
                           'Medium': {'total': 0, 'failed': 0},
                           'Hard': {'total': 0, 'failed': 0}},
         'writing_submitted': 0,
+        'listening_submitted': 0,
         'speaking_submitted': 0,
         'multiple_choice_failed': [],
     }
 
     for ans in user_answers:
         ability = _normalize_competency(ans)
-        diff = ans.get('difficulty', 'Easy')
+        diff = ans.get('difficulty') or ans.get('difficultyTier') or 'Easy'
         is_correct = bool(ans.get('isCorrect', False))
         writing = ans.get('writingAnswer')
         audio = ans.get('audioUrl')
+        raw_awarded = ans.get('scoreAwarded')
+        if raw_awarded is not None:
+            try:
+                awarded = max(0, min(100, int(round(float(raw_awarded)))))
+            except (ValueError, TypeError):
+                awarded = 100 if is_correct else 0
+        else:
+            awarded = 100 if is_correct else 0
 
         if writing or ans.get('type') == 'writing':
             breakdown['writing_submitted'] += 1
+        if ans.get('type') == 'listening' or ability == 'Listening':
+            breakdown['listening_submitted'] += 1
         if audio or ans.get('type') == 'speaking':
             breakdown['speaking_submitted'] += 1
 
-        # Acumular por habilidad macro
+        # Acumular por competencia oficial (Listening, Writing, Reading, Grammar)
         breakdown['by_ability'][ability]['total'] += 1
+        breakdown['by_ability'][ability]['_score_sum'] += awarded
         if is_correct:
             breakdown['by_ability'][ability]['correct'] += 1
         else:
             breakdown['by_ability'][ability]['failed'] += 1
 
-        # by_category expone las 4 habilidades para compatibilidad y visualización en dashboards
         if ability not in breakdown['by_category']:
             breakdown['by_category'][ability] = {'total': 0, 'failed': 0}
         breakdown['by_category'][ability]['total'] += 1
 
-        # Conteo por dificultad
         if diff in breakdown['by_difficulty']:
             breakdown['by_difficulty'][diff]['total'] += 1
 
-        if not is_correct and not writing and not audio:
+        if not is_correct:
             breakdown['failed'] += 1
             breakdown['by_category'][ability]['failed'] += 1
             if diff in breakdown['by_difficulty']:
                 breakdown['by_difficulty'][diff]['failed'] += 1
-            breakdown['multiple_choice_failed'].append({
-                'question': ans.get('question', ''),
-                'category': ability,
-                'difficulty': diff,
-            })
+            if not writing and not audio:
+                breakdown['multiple_choice_failed'].append({
+                    'question': ans.get('question', ''),
+                    'category': ability,
+                    'difficulty': diff,
+                })
 
-    # Calcular porcentaje por habilidad (0-100)
+    # Calcular porcentaje real por habilidad (0-100) usando scoreAwarded acumulado
     for ab, data in breakdown['by_ability'].items():
         if data['total'] > 0:
-            data['score'] = round((data['correct'] / data['total']) * 100)
+            data['score'] = round(data['_score_sum'] / data['total'])
+        data.pop('_score_sum', None)
 
     return breakdown
 
@@ -1935,17 +1891,37 @@ class TestResultViewSet(viewsets.ViewSet):
 
         auto_feedback = '\n'.join(auto_feedback_lines)
 
-        # Actualizar result.score con el puntaje final/ponderado consistente para persistencia en BD
-        result.score = final_score
+        # Desglose consolidado por competencias del examen: Listening, Speaking, Writing, Reading y Grammar
+        all_skills = ('Listening', 'Speaking', 'Writing', 'Reading', 'Grammar')
+        competency_scores = {
+            ab: int(breakdown['by_ability'].get(ab, {}).get('score', 0))
+            for ab in all_skills
+        }
+        # Si el frontend envió competencyScores explícitos para alguna habilidad con total=0 en breakdown, complementar
+        incoming_comp = (result.process or {}).get('competencyScores') or {}
+        if isinstance(incoming_comp, dict):
+            for ab in all_skills:
+                if breakdown['by_ability'][ab]['total'] == 0 and incoming_comp.get(ab) is not None:
+                    try:
+                        competency_scores[ab] = max(0, min(100, int(round(float(incoming_comp[ab])))))
+                    except (ValueError, TypeError):
+                        pass
 
-        # Guardar desglose, auto-diagnóstico y trazabilidad en process
+        # Actualizar result.score, result.speaking_score y result.writing_score (sin generar feedback automático del instructor)
+        result.score = final_score
+        result.speaking_score = competency_scores['Speaking']
+        result.writing_score = competency_scores['Writing']
+
+        # Guardar desglose, puntajes por competencia, auto-diagnóstico y trazabilidad en process (JSONField en PostgreSQL)
         current_process = result.process or {}
         current_process['auto_feedback'] = auto_feedback
         current_process['weighted_score'] = weighted_score if active_abilities else score
         current_process['final_score'] = final_score
         current_process['raw_score'] = score
+        current_process['competencyScores'] = competency_scores
+        current_process['breakdown'] = breakdown
         result.process = current_process
-        result.save(update_fields=['score', 'process'])
+        result.save(update_fields=['score', 'speaking_score', 'writing_score', 'process'])
 
         # Se elimina envío automático de correo de reprobación a instructores/admins por decisión del equipo - 2026-10-22
 
@@ -1954,6 +1930,13 @@ class TestResultViewSet(viewsets.ViewSet):
         data['passed'] = passed
         data['threshold'] = threshold
         data['breakdown'] = breakdown
+        data['competencyScores'] = competency_scores
+        data['competency_scores'] = competency_scores
+        data['listening_score'] = competency_scores['Listening']
+        data['speaking_score'] = competency_scores['Speaking']
+        data['writing_score'] = competency_scores['Writing']
+        data['reading_score'] = competency_scores['Reading']
+        data['grammar_score'] = competency_scores['Grammar']
         data['auto_feedback'] = auto_feedback
 
         return Response(data, status=status.HTTP_201_CREATED)
@@ -2422,9 +2405,13 @@ class AdminMetricsAPIView(APIView):
             distinct_progs = DigitalDictionary.objects.values('program').distinct().count()
             total_dictionaries = distinct_progs if distinct_progs > 0 else 1
 
-        # 2. Total Términos / Vocabulario en el diccionario (flexible por programa)
+        # 2. Total Términos / Vocabulario en el diccionario (solo términos con audio real en MinIO)
+        from ..services.storage_service import StorageService
         program = request.query_params.get('program')
-        terms_qs = DigitalDictionary.objects.all()
+        terms_qs = DigitalDictionary.objects.exclude(Q(audio__isnull=True) | Q(audio=''))
+        available_audios = StorageService.list_bucket_keys('dictionary-audios')
+        if available_audios is not None:
+            terms_qs = terms_qs.filter(audio__in=available_audios)
 
         if program and program.lower() not in ('all', 'todos', 'todos los programas'):
             clean_prog = program.split('(')[0].strip()

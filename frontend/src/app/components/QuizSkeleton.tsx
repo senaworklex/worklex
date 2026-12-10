@@ -89,8 +89,7 @@ export function QuizSkeleton() {
           {/* Institutional Loading Status Feedback */}
           <div className="pt-4 border-t border-border flex items-center justify-center gap-2.5 text-xs font-semibold text-slate-500 dark:text-muted-foreground">
             <Loader2 className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
-            <span>Cargando y fijando banco adaptativo institucional...</span>
-            <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Cargando preguntas del examen...</span>
           </div>
         </motion.div>
       </div>

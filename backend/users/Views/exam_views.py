@@ -1,5 +1,5 @@
 """
-exam_views.py - Vistas para el manejo de competencias de Speaking y Listening (ElevenLabs) del examen.
+exam_views.py - Vistas para el manejo de competencias de Speaking y Listening del examen con medios de MinIO.
 """
 
 import time
@@ -9,13 +9,13 @@ import difflib
 import re
 import unicodedata
 import random
+from django.conf import settings
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import permissions, status
 
 from ..authentication import OptionalJWTAuthentication
 from ..services.storage_service import StorageService, StorageUnavailableError
-from ..services.elevenlabs_service import ElevenLabsService
 
 logger = logging.getLogger(__name__)
 
@@ -102,36 +102,38 @@ class SpeakingSubmissionAPIView(APIView):
 class ExamTTSAPIView(APIView):
     """
     POST /api/exam/tts/
-    
-    Genera audio para preguntas de Listening mediante ElevenLabs (backend only),
-    cacheando automáticamente el resultado en el bucket interno 'exam-audios' de MinIO.
-    Retorna la URL proxied (/api/media/exam-audios/...).
+
+    Resuelve únicamente audios reales existentes en MinIO (`dictionary-audios`).
+    La síntesis externa (ElevenLabs) y voces TTS automáticas están deshabilitadas.
     """
     authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        text = request.data.get('text', '').strip()
-        question_id = request.data.get('question_id')
-
+        text = (request.data.get('text') or '').strip()
         if not text:
             return Response(
                 {'error': 'El campo text es obligatorio.'},
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            result = ElevenLabsService.get_or_create_audio(text, question_id=str(question_id) if question_id else None)
-            return Response(result, status=status.HTTP_200_OK)
-        except Exception as tts_err:
-            logger.warning(f"Fallo en generación de TTS ({tts_err}). Retornando respuesta segura.")
+        bucket = StorageService.BUCKETS.get('DICTIONARY_AUDIOS', 'dictionary-audios')
+        candidate_key = f"{text.lower().replace(' ', '_')}.mp3"
+        resolved = StorageService.resolve_file_key(bucket, candidate_key)
+        if resolved:
             return Response({
                 'success': True,
-                'audio_url': None,
-                'cached': False,
-                'text': text,
-                'message': 'TTS offline fallback'
+                'audio_url': StorageService.get_proxy_url(bucket, resolved),
+                'file_key': resolved,
+                'cached': True,
             }, status=status.HTTP_200_OK)
+
+        return Response({
+            'success': False,
+            'audio_url': None,
+            'cached': False,
+            'message': 'Este término no tiene audio cargado en MinIO.',
+        }, status=status.HTTP_200_OK)
 
 
 class ExamStartAPIView(APIView):
@@ -255,39 +257,64 @@ class ExamEvaluateSpeakingAPIView(APIView):
     authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [permissions.AllowAny]
 
+    PASS_THRESHOLD = 70
+
     PHONETIC_GUIDES = {
+        # ADSO
         'variable': ("vɛər.i.ə.bəl", "Acentúa la primera sílaba 'VAR' y mantén suave la 'v' inicial."),
-        'button': ("bʌt.ən", "Enfatiza la primera sílaba 'BUT' y suaviza la terminación glotal '-ton'."),
+        'button': ("bʌt.ən", "Enfatiza la primera sílaba 'BUT' y suaviza la terminación '-ton'."),
         'code': ("koʊd", "Alarga el diptongo 'oʊ' y pronuncia claramente la 'd' final sin agregar vocal."),
         'input': ("ɪn.pʊt", "Mantén la 'i' corta y clara, marcando la 't' final."),
         'output': ("aʊt.pʊt", "Inicia con el diptongo 'ow' y pronuncia distintivamente ambas sílabas."),
-        'file': ("faɪl", "Pronuncia el diptongo 'ai' seguido de una 'l' oscura suave."),
+        'file': ("faɪl", "Pronuncia el diptongo 'ai' seguido de una 'l' final suave."),
         'integer': ("ɪn.tɪ.dʒər", "Acentúa la primera sílaba 'IN' con sonido suave de 'j' en '-ger'."),
-        'string': ("strɪŋ", "Emite el grupo consonántico 'str-' sin vocal previa y cierra con '-ng' velar."),
+        'string': ("strɪŋ", "Emite el grupo 'str-' sin vocal previa y cierra con '-ng'."),
         'function': ("fʌŋk.ʃən", "Acentúa 'FUNC' con sonido 'sh' limpio en la terminación '-tion'."),
-        'database': ("deɪ.tə.beɪs", "Marca el acento en 'DATA' con terminación sibilante limpia en 'base'."),
-        'array': ("ə.reɪ", "Acentúa la segunda sílaba 'RAY' con diptongo sonoro prolongado."),
-        'loop': ("luːp", "Vocal larga 'oo' bien redondeada y oclusión clara de la 'p' final."),
+        'database': ("deɪ.tə.beɪs", "Marca el acento en 'DATA' con terminación limpia en 'base'."),
+        'array': ("ə.reɪ", "Acentúa la segunda sílaba 'RAY' con diptongo claro."),
+        'loop': ("luːp", "Vocal larga 'oo' bien redondeada y cierre claro en 'p'."),
         'frontend': ("frʌnt.ɛnd", "Acentúa la primera sílaba y marca ambas terminaciones en 'd'."),
         'backend': ("bæk.ɛnd", "Sonido 'a' abierto en 'BACK' y acento en la primera raíz."),
         'boolean': ("buː.li.ən", "Acentúa la primera sílaba 'BOO' y articula las tres sílabas."),
         'condition': ("kən.dɪʃ.ən", "Acento en la segunda sílaba 'DI' con sonido 'sh' en '-tion'."),
-        'framework': ("freɪm.wɜːrk", "Marca el diptongo en 'FRAME' y la 'r' rótica en 'work'."),
-        'algorithm': ("æl.ɡə.rɪð.əm", "Acentúa 'AL' y usa la fricativa dental sonora 'th' en '-rithm'."),
-        'authentication': ("ɔː.θen.tɪ.keɪ.ʃən", "Acento principal en la penúltima sílaba 'CA' con 'th' sorda inicial."),
+        'framework': ("freɪm.wɜːrk", "Marca el diptongo en 'FRAME' y la 'r' en 'work'."),
+        'algorithm': ("æl.ɡə.rɪð.əm", "Acentúa 'AL' y articula claramente la terminación '-rithm'."),
+        'authentication': ("ɔː.θen.tɪ.keɪ.ʃən", "Acento principal en la penúltima sílaba 'CA'."),
         'endpoint': ("ɛnd.pɔɪnt", "Articula claramente el diptongo 'oi' en 'point'."),
-        'refactoring': ("riː.fæk.tər.ɪŋ", "Acento en 'FAC' y terminación nasal líquida '-ing'."),
-        'repository': ("rɪ.pɒz.ɪ.tər.i", "Acentúa la segunda sílaba 'POZ' con 's' sonora vibrante."),
+        'refactoring': ("riː.fæk.tər.ɪŋ", "Acento en 'FAC' y terminación continua '-ing'."),
+        'repository': ("rɪ.pɒz.ɪ.tər.i", "Acentúa la segunda sílaba 'POZ'."),
         'middleware': ("mɪd.əl.wɛər", "Acento en la primera sílaba 'MID' y final abierto en 'ware'."),
-        'debugging': ("diː.bʌɡ.ɪŋ", "Acento en la sílaba media 'BUG' y terminación continua en '-ing'."),
+        'debugging': ("diː.bʌɡ.ɪŋ", "Acento en la sílaba media 'BUG' y terminación '-ing'."),
         'microservices': ("maɪ.kroʊ.sɜːr.vɪ.sɪz", "Acento en 'MI' y articulación clara del plural '-ces'."),
         'continuous integration': ("kən.tɪn.ju.əs ɪn.tɪ.ɡreɪ.ʃən", "Acento en 'TIN' para continuous y 'GRA' para integration."),
-        'scalability': ("skeɪ.lə.bɪl.ə.ti", "Acento principal en 'BIL' con ritmo fluido entre sílabas."),
-        'polymorphism': ("pɒl.i.mɔːr.fɪz.əm", "Acento en 'MOR' con pronunciación de la sibilante sonora 'z'."),
-        'vulnerability': ("vʌl.nər.ə.bɪl.ə.ti", "Acentúa la sílaba 'BIL' y mantén la 'v' labiodental inicial."),
-        'asynchronous': ("eɪ.sɪŋ.krə.nəs", "Acentúa la segunda sílaba 'SYN' con sonido 'sh' ausente (suena 'k')."),
-        'deployment': ("dɪ.plɔɪ.mənt", "Acento fuerte en el diptongo 'PLOY' y cierre nítido en '-ment'."),
-        'encryption': ("ɪn.krɪp.ʃən", "Buen acento en la sílaba tónica 'cryp' y terminación suave en '-tion'."),
+        'scalability': ("skeɪ.lə.bɪl.ə.ti", "Acento principal en 'BIL' con ritmo uniforme."),
+        'polymorphism': ("pɒl.i.mɔːr.fɪz.əm", "Acento en 'MOR' y terminación clara '-ism'."),
+        'vulnerability': ("vʌl.nər.ə.bɪl.ə.ti", "Acentúa la sílaba 'BIL' y marca la 'v' inicial."),
+        'asynchronous': ("eɪ.sɪŋ.krə.nəs", "Acentúa la segunda sílaba 'SYN'; 'ch' suena como 'k'."),
+        'deployment': ("dɪ.plɔɪ.mənt", "Acento en el diptongo 'PLOY' y cierre nítido en '-ment'."),
+        'encryption': ("ɪn.krɪp.ʃən", "Acento en la sílaba 'CRYP' y terminación suave en '-tion'."),
+        # Mecánica Industrial
+        'torque': ("tɔːrk", "Pronuncia una 'o' larga seguida de 'rk' sin agregar vocal al final."),
+        'caliper': ("kæl.ɪ.pər", "Acento en la primera sílaba 'CAL' con terminación suave '-per'."),
+        'bearing': ("bɛər.ɪŋ", "Pronuncia 'BEAR' como vocal abierta seguida de '-ing'."),
+        'piston': ("pɪs.tən", "Acento en 'PIS' y terminación corta en '-ton'."),
+        'gearbox': ("ɡɪər.bɒks", "Une 'GEAR' y 'BOX' manteniendo el acento en la primera palabra."),
+        'valve': ("vælv", "Marca la 'v' inicial y final con vocal 'a' abierta."),
+        'lathe': ("leɪð", "Diptongo 'ei' seguido de sonido dental sonoro 'th'."),
+        'wrench': ("rɛntʃ", "La 'w' inicial es muda; pronuncia directo 'rench'."),
+        'hydraulic': ("haɪ.drɔː.lɪk", "Acento en 'DRAW' e inicia con 'h' aspirada suave."),
+        'micrometer': ("maɪ.krɒm.ɪ.tər", "Acento en la segunda sílaba 'CROM'."),
+        # Producción Multimedia
+        'vector': ("vɛk.tər", "Acento en la primera sílaba 'VEC' y final suave en '-tor'."),
+        'raster': ("ræs.tər", "Acento en 'RAS' con vocal abierta y final suave."),
+        'layer': ("leɪ.ər", "Pronuncia el diptongo 'ei' seguido de '-er' suave."),
+        'timeline': ("taɪm.laɪn", "Diptongo 'ai' claro en ambas sílabas: 'TIME-LINE'."),
+        'keyframe': ("kiː.freɪm", "Pronuncia 'KEY' con 'i' larga y 'FRAME' con diptongo 'ei'."),
+        'render': ("rɛn.dər", "Acento en la primera sílaba 'REN'."),
+        'resolution': ("rɛz.ə.luː.ʃən", "Acento principal en 'LU' con terminación '-tion'."),
+        'typography': ("taɪ.pɒɡ.rə.fi", "Acento en la segunda sílaba 'POG'."),
+        'storyboard': ("stɔːr.i.bɔːrd", "Une 'STORY' y 'BOARD' con acento principal en 'STO'."),
+        'codec': ("koʊ.dɛk", "Acento en 'CO' con diptongo 'oʊ' y cierre en 'dek'."),
     }
 
     def post(self, request):
@@ -361,33 +388,53 @@ class ExamEvaluateSpeakingAPIView(APIView):
                 (f"/{clean_lookup}/", f"Pronuncia con claridad cada sílaba de '{target_word}'.")
             )
 
-            # 3. Validación estricta de recepción de audio y transcripción
+            pass_threshold = int(getattr(settings, 'SPEAKING_PASS_THRESHOLD', self.PASS_THRESHOLD) or 70)
+            capture_error = (request.data.get('capture_error') or '').strip().lower()
+
+            # 3. Validación estricta de recepción de audio y transcripción con manejo claro de estados de captura
             if not audio_file or (hasattr(audio_file, 'size') and audio_file.size == 0):
                 return Response({
                     "success": False,
                     "score": 0,
+                    "pass_threshold": pass_threshold,
+                    "passed": False,
                     "is_correct": False,
+                    "capture_error": capture_error or "audio-capture",
                     "spoken_text": "",
                     "expected_text": target_word,
                     "transcription": "",
                     "target": target_word,
                     "ipa": ipa,
-                    "feedback": "No se recibió audio o el archivo está vacío. Por favor graba de nuevo tu pronunciación.",
+                    "feedback": f"No se recibió audio del micrófono (mínimo para aprobar: {pass_threshold}%). Verifica tu micrófono y vuelve a grabar.",
                     "phonetic_tips": tips,
                     "audio_url": ""
                 }, status=status.HTTP_200_OK)
 
             if not client_transcript or not client_transcript.strip():
+                capture_messages = {
+                    'no-speech': f"No se detectó voz durante la grabación (no-speech). Acércate al micrófono y pronuncia '{target_word}' en inglés (mínimo para aprobar: {pass_threshold}%).",
+                    'audio-capture': f"No se pudo capturar señal desde tu micrófono (audio-capture). Revisa que esté conectado y seleccionado en el navegador.",
+                    'network': f"El reconocimiento de voz del navegador presentó un error de red (network). Se guardó tu audio, pero puedes reintentar la grabación o continuar.",
+                    'not-allowed': f"El navegador bloqueó el acceso al micrófono (not-allowed). Habilita el permiso o utiliza la opción para omitir este ejercicio.",
+                    'unsupported': f"Este navegador no incluye reconocimiento de voz en vivo (en-US). Puedes usar Chrome/Edge o continuar con la siguiente pregunta.",
+                }
+                fb_msg = capture_messages.get(
+                    capture_error,
+                    f"Tu audio fue grabado, pero el navegador no captó palabras en inglés (en-US). Habla cerca del micrófono pronunciando '{target_word}' y vuelve a intentarlo (mínimo para aprobar: {pass_threshold}%)."
+                )
                 return Response({
                     "success": False,
                     "score": 0,
+                    "pass_threshold": pass_threshold,
+                    "passed": False,
                     "is_correct": False,
+                    "capture_error": capture_error or "no-speech",
                     "spoken_text": "",
                     "expected_text": target_word,
                     "transcription": "",
                     "target": target_word,
                     "ipa": ipa,
-                    "feedback": "No se pudo reconocer la pronunciación o el audio no fue claro. Intenta de nuevo.",
+                    "feedback": fb_msg,
                     "phonetic_tips": tips,
                     "audio_url": proxy_url
                 }, status=status.HTTP_200_OK)
@@ -420,13 +467,15 @@ class ExamEvaluateSpeakingAPIView(APIView):
                 return Response({
                     "success": True,
                     "score": 0,
+                    "pass_threshold": pass_threshold,
+                    "passed": False,
                     "is_correct": False,
                     "spoken_text": client_transcript,
                     "expected_text": target_word,
                     "transcription": client_transcript,
                     "target": target_word,
                     "ipa": ipa,
-                    "feedback": f"Se detectaron frases en español o interferencia de audio ('{client_transcript}'). Pronuncia exclusivamente el término en inglés '{target_word}'.",
+                    "feedback": f"Se detectó texto en español o ruido ('{client_transcript}'). Obtuviste 0% (mínimo requerido: {pass_threshold}%). Pronuncia en inglés '{target_word}'.",
                     "phonetic_tips": tips,
                     "audio_url": proxy_url
                 }, status=status.HTTP_200_OK)
@@ -436,7 +485,7 @@ class ExamEvaluateSpeakingAPIView(APIView):
             if clean_spoken_filtered == target_clean or spoken_clean == target_clean:
                 score = 100
                 is_correct = True
-                feedback = f"¡Excelente pronunciación! Coincidencia exacta (100%) con el término '{target_word}'."
+                feedback = f"Pronunciación aprobada: obtuviste 100% (mínimo requerido: {pass_threshold}%) para '{target_word}'."
             else:
                 base_ratio = difflib.SequenceMatcher(None, clean_spoken_filtered, target_clean).ratio()
 
@@ -456,22 +505,21 @@ class ExamEvaluateSpeakingAPIView(APIView):
                 score = int(round(ratio * 100))
                 score = max(0, min(100, score))
 
+                is_correct = score >= pass_threshold
                 if score >= 85:
-                    is_correct = True
-                    feedback = f"¡Excelente pronunciación! Fonética clara y precisa ({score}%) para '{target_word}'."
-                elif score >= 70:
-                    is_correct = True
-                    feedback = f"Buena pronunciación. El término '{target_word}' se comprende satisfactoriamente ({score}%). Dijiste '{client_transcript}'."
+                    feedback = f"Pronunciación aprobada: obtuviste {score}% (mínimo requerido: {pass_threshold}%) en '{target_word}'."
+                elif is_correct:
+                    feedback = f"Pronunciación aprobada ({score}% obtenido / {pass_threshold}% requerido) para '{target_word}'."
                 elif score >= 50:
-                    is_correct = False
-                    feedback = f"Pronunciación imprecisa ({score}%). Dijiste '{client_transcript}', se esperaba '{target_word}'. Intenta articular con más claridad."
+                    feedback = f"No aprobaste este intento ({score}% obtenido / {pass_threshold}% requerido). Se detectó '{client_transcript}' en lugar de '{target_word}'."
                 else:
-                    is_correct = False
-                    feedback = f"Pronunciación incorrecta ({score}%). Dijiste '{client_transcript}' cuando se esperaba '{target_word}'. Escucha el modelo y repite."
+                    feedback = f"No aprobaste este intento ({score}% obtenido / {pass_threshold}% requerido). Se detectó '{client_transcript}'; escucha el audio de '{target_word}' e intenta de nuevo."
 
             return Response({
                 "success": True,
                 "score": score,
+                "pass_threshold": pass_threshold,
+                "passed": is_correct,
                 "is_correct": is_correct,
                 "spoken_text": client_transcript,
                 "expected_text": target_word,
@@ -494,13 +542,15 @@ class ExamEvaluateSpeakingAPIView(APIView):
             return Response({
                 "success": False,
                 "score": 0,
+                "pass_threshold": int(getattr(settings, 'SPEAKING_PASS_THRESHOLD', self.PASS_THRESHOLD) or 70),
+                "passed": False,
                 "is_correct": False,
                 "spoken_text": "",
                 "expected_text": safe_target,
                 "transcription": "",
                 "target": safe_target,
                 "ipa": ipa_fb,
-                "feedback": "Ocurrió un error al procesar la evaluación de pronunciación. Por favor intenta de nuevo.",
+                "feedback": "No se pudo procesar la evaluación de pronunciación. Intenta de nuevo.",
                 "phonetic_tips": tips_fb,
                 "audio_url": ""
             }, status=status.HTTP_200_OK)

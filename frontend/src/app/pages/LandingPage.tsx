@@ -58,7 +58,7 @@ export function LandingPage() {
     if (hasValidSession) {
       navigate(getDashboardPath());
     } else {
-      navigate("/login");
+      navigate("/register");
     }
   };
 
@@ -88,15 +88,26 @@ export function LandingPage() {
                 <span>Ir a mi Panel</span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => navigate("/login")}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm hover:shadow transition-all cursor-pointer active:scale-98"
-                title="Ingresar a WorkLex SENA"
-              >
-                <IconLogin size={18} stroke={2} />
-                <span>Ingresar</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate("/login")}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 font-semibold text-sm transition-all cursor-pointer active:scale-98"
+                  title="Ingresar a WorkLex SENA"
+                >
+                  <IconLogin size={18} stroke={2} />
+                  <span>Ingresar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate("/register")}
+                  className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm hover:shadow transition-all cursor-pointer active:scale-98"
+                  title="Crear una cuenta en WorkLex SENA"
+                >
+                  <IconUserCheck size={18} stroke={2} />
+                  <span>Registrarse</span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -388,9 +399,9 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ── Footer con Integración de Accesibilidad ── */}
+      {/* ── Footer con Integración de Accesibilidad y Créditos de Desarrollo ── */}
       <footer className="py-10 px-4 sm:px-6 lg:px-8 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <div className="container mx-auto max-w-6xl">
+        <div className="container mx-auto max-w-6xl space-y-6">
           <div className="flex flex-col md:flex-row items-center justify-between gap-6">
             <div className="flex items-center">
               <BrandLogo size="md" showSena={true} />
@@ -411,8 +422,18 @@ export function LandingPage() {
                 <IconWheelchair size={18} stroke={1.8} className="text-[#39A900]" />
                 <span>Accesibilidad Visual</span>
               </button>
-              <p className="text-xs text-slate-400 dark:text-slate-500">© 2026 WorkLex</p>
+              <p className="text-xs text-slate-400 dark:text-slate-500">© 2026 WorkLex SENA</p>
             </div>
+          </div>
+
+          {/* Créditos oficiales del equipo desarrollador */}
+          <div className="pt-5 border-t border-slate-100 dark:border-slate-800/80 text-center">
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                Proyecto desarrollado por:
+              </span>{" "}
+              Yilmar Mogollon, Sebastian Benavidez, Juan David Hormaza, Jhonny Alexander Leiton y Andres Salazar.
+            </p>
           </div>
         </div>
       </footer>

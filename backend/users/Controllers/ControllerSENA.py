@@ -827,18 +827,25 @@ def _clean_media_key(val):
 class DictionaryController:
 
     @staticmethod
-    def list_all(subject_id=None, level=None, competence=None, search=None, program=None, ficha_id=None, ficha=None):
+    def list_all(subject_id=None, level=None, competence=None, search=None, program=None, ficha_id=None, ficha=None, include_without_audio=False):
         """
         Devuelve el catálogo COMPLETO (sin paginar ni truncar) de términos, segmentado de forma estricta
         por programa (ADSO / Mecánica Industrial / Producción Multimedia) y, opcionalmente, por ficha.
+        Excluye de forma reversible términos sin audio real disponible en MinIO salvo include_without_audio=True.
         """
         import re
         from django.db.models.functions import Lower
         from ..dictionary_programs import (
             canonical_program_key, program_q, extract_ficha_code, clean_program_name,
         )
+        from ..services.storage_service import StorageService
 
         queryset = DigitalDictionary.objects.select_related('subject').all()
+        if not include_without_audio:
+            queryset = queryset.exclude(Q(audio__isnull=True) | Q(audio=''))
+            available_audios = StorageService.list_bucket_keys('dictionary-audios')
+            if available_audios is not None:
+                queryset = queryset.filter(audio__in=available_audios)
         if subject_id:
             queryset = queryset.filter(subject_id=subject_id)
         if level and level != 'all':
@@ -867,46 +874,25 @@ class DictionaryController:
             program_text = ficha_text
             ficha_text = ''
 
-        if program_text:
-            prog_clean = program_text.split('(')[0].strip()
-            p_upper = prog_clean.upper()
-            if 'ADSO' in p_upper or 'SOFTWARE' in p_upper:
+        canon_key = canonical_program_key(program_text) or canonical_program_key(ficha_text)
+        if canon_key:
+            queryset = queryset.filter(program_q(canon_key))
+        elif program_text:
+            clean_name = clean_program_name(program_text) or program_text.split('(')[0].strip()
+            if clean_name:
                 queryset = queryset.filter(
-                    Q(program__icontains=prog_clean) |
-                    Q(program__icontains='ADSO') |
-                    Q(program__icontains='Software') |
-                    Q(subject__subject_id='ADSO') |
-                    Q(program__isnull=True) |
-                    Q(program='')
+                    Q(program__icontains=clean_name) |
+                    Q(subject__description__icontains=clean_name)
                 )
-            elif 'MECANIC' in p_upper or 'MECANICA' in p_upper or 'MECÁNICA' in p_upper:
-                queryset = queryset.filter(
-                    Q(program__icontains=prog_clean) |
-                    Q(program__icontains='Mecanic') |
-                    Q(program__icontains='Mecánica') |
-                    Q(subject__subject_id='MECANICA')
-                )
-            elif 'MULTI' in p_upper:
-                queryset = queryset.filter(
-                    Q(program__icontains=prog_clean) |
-                    Q(program__icontains='Multi') |
-                    Q(program__icontains='Multimedia') |
-                    Q(subject__subject_id='MULTIMEDIA')
-                )
-            else:
-                clean_name = clean_program_name(prog_clean)
-                if clean_name:
-                    queryset = queryset.filter(
-                        Q(program__icontains=clean_name) |
-                        Q(subject__description__icontains=clean_name)
-                    )
 
         ficha_code = extract_ficha_code(ficha_text)
         if ficha_code:
-            # Los términos sin ficha asignada aplican a todas las fichas del programa
-            queryset = queryset.filter(
+            ficha_qs = queryset.filter(
                 Q(ficha__isnull=True) | Q(ficha='') | Q(ficha__icontains=ficha_code)
             )
+            # Si la ficha del aprendiz no tiene vocabulario exclusivo, mostrar todo el diccionario de su programa
+            if ficha_qs.exists() or not canon_key:
+                queryset = ficha_qs
 
         queryset = queryset.order_by(Lower('word_id'), 'id')
 
@@ -1120,6 +1106,31 @@ class TestResultController:
             eval_prog = proc.get('program') or result.user.program or 'ADSO'
             eval_ficha = proc.get('ficha') or ''
 
+            proc_dict = result.process if isinstance(result.process, dict) else {}
+            comp_stored = proc_dict.get('competencyScores') if isinstance(proc_dict.get('competencyScores'), dict) else {}
+            by_ab = (proc_dict.get('breakdown') or {}).get('by_ability') if isinstance(proc_dict.get('breakdown'), dict) else {}
+
+            def _skill_score(skill_name, fallback_val=0):
+                if skill_name in comp_stored and comp_stored[skill_name] is not None:
+                    try:
+                        return max(0, min(100, int(round(float(comp_stored[skill_name])))))
+                    except (ValueError, TypeError):
+                        pass
+                if isinstance(by_ab, dict) and skill_name in by_ab and isinstance(by_ab[skill_name], dict):
+                    try:
+                        return max(0, min(100, int(round(float(by_ab[skill_name].get('score', 0))))))
+                    except (ValueError, TypeError):
+                        pass
+                return fallback_val
+
+            comp_scores_out = {
+                'Listening': _skill_score('Listening', 0),
+                'Speaking': _skill_score('Speaking', int(result.speaking_score or 0)),
+                'Writing': _skill_score('Writing', int(result.writing_score or 0)),
+                'Reading': _skill_score('Reading', 0),
+                'Grammar': _skill_score('Grammar', 0),
+            }
+
             results.append({
                 'id': str(result.id),
                 'userId': str(result.user.user_id),
@@ -1132,8 +1143,12 @@ class TestResultController:
                 'character': result.character,
                 'correctAnswers': result.correct_answers,
                 'totalQuestions': result.total_questions,
-                'speakingScore': result.speaking_score,
-                'writingScore': result.writing_score,
+                'speakingScore': comp_scores_out['Speaking'],
+                'writingScore': comp_scores_out['Writing'],
+                'listeningScore': comp_scores_out['Listening'],
+                'readingScore': comp_scores_out['Reading'],
+                'grammarScore': comp_scores_out['Grammar'],
+                'competencyScores': comp_scores_out,
                 'levelScores': result.level_scores,
                 'feedback': result.feedback,
                 'duration': result.duration,
@@ -1208,7 +1223,9 @@ class TestResultController:
             writing_score=int(data.get('writing_score', 0) or 0),
             level_scores=data.get('level_scores'),
             process=process_data,
-            feedback=data.get('feedback'),
+            # Desactivado: no generar ni guardar mensajes automáticos a nombre del instructor al finalizar el quiz.
+            # TestResult.feedback solo se llena manualmente mediante TestResultController.add_feedback().
+            feedback=None,
             duration=data.get('duration'),
         )
 

@@ -40,7 +40,6 @@ import * as api from "../services/api";
 import { resolveMediaUrl } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { toast } from "../components/Toast";
-import { playEnglishSpeech } from "../utils/speech";
 
 interface LevelFeedback {
   description: string;
@@ -81,11 +80,12 @@ const getCEFRLevelFeedback = (level: string, score: number, passed: boolean): Le
   }
 };
 
-const normalizeCompetency = (raw?: string): "Reading" | "Listening" | "Writing" | "Speaking" => {
+const normalizeCompetency = (raw?: string): "Listening" | "Speaking" | "Writing" | "Reading" | "Grammar" => {
   if (!raw) return "Reading";
   const lower = raw.trim().toLowerCase();
+  if (lower.includes("speak") || lower.includes("pronun") || lower.includes("oral")) return "Speaking";
   if (lower.includes("listen") || lower.includes("escucha") || lower.includes("audio")) return "Listening";
-  if (lower.includes("speak") || lower.includes("habla") || lower.includes("pronun") || lower.includes("oral")) return "Speaking";
+  if (lower.includes("gram") || lower.includes("sintax") || lower.includes("syntax") || lower.includes("error") || lower.includes("frase")) return "Grammar";
   if (lower.includes("writ") || lower.includes("escrit") || lower.includes("redac")) return "Writing";
   return "Reading";
 };
@@ -295,31 +295,25 @@ export function ResultsPage() {
     return reinforceTerms.filter((rf) => activeDictionaryWords.has((rf.wordId || "").toLowerCase().trim()));
   }, [reinforceTerms, activeDictionaryWords]);
 
-  // Reproductor de pronunciación con fallback a síntesis de voz en inglés forzada
-  const handlePlayPronunciation = (termText: string, audioUrl?: string) => {
-    setPlayingTerm(termText);
-    if (audioUrl) {
-      const url = resolveMediaUrl(audioUrl);
-      const audio = new Audio(url);
-      audio.onended = () => setPlayingTerm(null);
-      audio.onerror = () => {
-        speakWord(termText);
-        setPlayingTerm(null);
-      };
-      audio.play().catch(() => {
-        speakWord(termText);
-        setPlayingTerm(null);
-      });
-    } else {
-      speakWord(termText);
+  // Reproductor exclusivo de audios reales de MinIO (sin voz robótica)
+  const handlePlayPronunciation = async (termText: string, audioUrl?: string) => {
+    const candidate = audioUrl || `${termText.toLowerCase().replace(/\s+/g, "_")}.mp3`;
+    const url = resolveMediaUrl(candidate, "dictionary-audios");
+    if (!url || !(await api.hasRealMinioAudio(url))) {
+      setPlayingTerm(null);
+      toast.info(`"${termText}" aún no tiene audio cargado en el diccionario.`);
+      return;
     }
-  };
-
-  const speakWord = (text: string) => {
-    playEnglishSpeech(text, {
-      rate: 0.85,
-      onEnd: () => setPlayingTerm(null),
-      onError: () => setPlayingTerm(null),
+    setPlayingTerm(termText);
+    const audio = new Audio(url);
+    audio.onended = () => setPlayingTerm(null);
+    audio.onerror = () => {
+      setPlayingTerm(null);
+      toast.info(`No se pudo cargar el audio de "${termText}".`);
+    };
+    audio.play().catch(() => {
+      setPlayingTerm(null);
+      toast.info(`No se pudo reproducir el audio de "${termText}".`);
     });
   };
 
@@ -346,18 +340,33 @@ export function ResultsPage() {
     };
   });
 
-  // Competency scores calculation (4 macro-habilidades oficiales CEFR)
-  const rawCompScores: Record<string, number> = resultsState?.competencyScores ?? lastTestSummary?.competencyScores ?? {};
-  const competencies = ["Reading", "Listening", "Writing", "Speaking"] as const;
+  // Competency scores calculation (4 habilidades evaluadas en el examen: Listening, Writing, Reading y Grammar)
+  const rawCompScores: Record<string, number> = {
+    ...(lastTestResult?.process?.competencyScores ?? {}),
+    ...(lastTestResult?.competency_scores ?? {}),
+    ...(lastTestResult?.competencyScores ?? {}),
+    ...(lastTestSummary?.competencyScores ?? {}),
+    ...(resultsState?.competencyScores ?? {}),
+  };
+  const breakdownAbilities: Record<string, { correct?: number; total?: number; score?: number; accuracy?: number }> =
+    breakdown?.by_ability ?? lastTestResult?.process?.breakdown?.by_ability ?? {};
+  const competencies = ["Listening", "Speaking", "Writing", "Reading", "Grammar"] as const;
   const compPerformance = competencies.map((comp) => {
     const compAnswers = answers.filter((a) => normalizeCompetency(a.competency || a.category) === comp);
-    const count = compAnswers.length;
-    let score = rawCompScores[comp] ?? (comp === "Reading" && rawCompScores["Grammar"] ? rawCompScores["Grammar"] : 0);
-    if (count > 0) {
-      const sum = compAnswers.reduce((acc, curr) => acc + (curr.scoreAwarded !== undefined ? curr.scoreAwarded : (curr.isCorrect ? 100 : 0)), 0);
-      score = Math.round(sum / count);
+    const breakdownEntry = breakdownAbilities[comp];
+    const count = compAnswers.length > 0 ? compAnswers.length : (breakdownEntry?.total ?? 0);
+    const breakdownScore = breakdownEntry?.score ?? breakdownEntry?.accuracy;
+    let score =
+      rawCompScores[comp] ??
+      (breakdownScore !== undefined ? Math.round(breakdownScore) : 0);
+    if (compAnswers.length > 0) {
+      const sum = compAnswers.reduce(
+        (acc, curr) => acc + (curr.scoreAwarded !== undefined ? curr.scoreAwarded : (curr.isCorrect ? 100 : 0)),
+        0
+      );
+      score = Math.round(sum / compAnswers.length);
     }
-    return { name: comp, score, count };
+    return { name: comp, score: Number.isFinite(score) ? Math.min(Math.max(Math.round(score), 0), 100) : 0, count };
   });
 
   // Animate score counter (modo institucional sin distracciones)
@@ -596,11 +605,11 @@ export function ResultsPage() {
           className="bg-white rounded-2xl p-6 border border-border shadow-lg mb-8"
         >
           <div className="flex items-center gap-2 mb-4">
-            <Sparkles className="w-5 h-5 text-sena-blue" strokeWidth={1.8} />
-            <h3 className="font-semibold text-lg text-foreground">Desempeño por Competencias Lingüísticas</h3>
+            <Target className="w-5 h-5 text-sena-blue" strokeWidth={1.8} />
+            <h3 className="font-semibold text-lg text-foreground">Desempeño por Habilidad</h3>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             {compPerformance.map((comp) => {
               const icons: Record<string, any> = {
                 Reading: BookOpen,
@@ -611,10 +620,11 @@ export function ResultsPage() {
               };
               const CompIcon = icons[comp.name] || Target;
               const compLabels: Record<string, string> = {
-                Reading: "Reading - Vocabulario",
-                Writing: "Writing - Gramática y Sintaxis",
-                Listening: "Listening",
-                Speaking: "Speaking",
+                Listening: "Listening — Comprensión Auditiva",
+                Speaking: "Speaking — Pronunciación",
+                Writing: "Writing — Producción Escrita",
+                Reading: "Reading — Lectura y Vocabulario",
+                Grammar: "Grammar — Gramática y Frases",
               };
               const colorClass =
                 comp.score >= 70 ? "text-sena-green" : comp.score >= 50 ? "text-warning" : "text-destructive";
@@ -633,7 +643,11 @@ export function ResultsPage() {
                   <div className="h-1.5 bg-muted rounded-full overflow-hidden">
                     <div className={`h-full ${barColor}`} style={{ width: `${Math.min(comp.score, 100)}%` }} />
                   </div>
-                  <p className="text-[11px] text-muted-foreground mt-2">{comp.count} evaluadas</p>
+                  <p className="text-[11px] text-muted-foreground mt-2">
+                    {comp.name === "Speaking" && comp.count > 0
+                      ? `${comp.score >= 70 ? "Aprobado" : "No aprobado"} · mín. 70%`
+                      : `${comp.count} evaluadas`}
+                  </p>
                 </div>
               );
             })}
@@ -1477,7 +1491,7 @@ export function ResultsPage() {
 
                   {wrt.rubricFeedback && (
                     <div className="p-3 bg-sena-blue/5 rounded-xl border border-sena-blue/20 text-xs">
-                      <span className="font-semibold text-sena-blue">Evaluación Semántica:</span>
+                      <span className="font-semibold text-sena-blue">Observación de redacción:</span>
                       <p className="text-slate-700 mt-0.5">{wrt.rubricFeedback}</p>
                     </div>
                   )}
@@ -1538,6 +1552,34 @@ export function ResultsPage() {
                         </p>
                       </div>
                     </div>
+
+                    {(() => {
+                      const cs =
+                        (test as any).competencyScores ||
+                        (test as any).competency_scores ||
+                        (test.process as any)?.competencyScores;
+                      if (!cs) return null;
+                      const skillOrder = ["Listening", "Speaking", "Writing", "Reading", "Grammar"] as const;
+                      return (
+                        <div className="grid grid-cols-5 gap-1.5 pt-1">
+                          {skillOrder.map((skill) => {
+                            const val = Math.round(Number(cs[skill] ?? 0));
+                            return (
+                              <div key={skill} className="rounded-lg bg-slate-50 border border-border/70 px-2 py-1.5 text-center">
+                                <span className="block text-[10px] font-semibold text-muted-foreground">{skill}</span>
+                                <span
+                                  className={`text-xs font-bold ${
+                                    val >= 70 ? "text-sena-green" : val >= 50 ? "text-amber-600" : "text-rose-600"
+                                  }`}
+                                >
+                                  {val}%
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {test.feedback ? (
                       <div className="p-3 bg-muted/40 rounded-xl text-xs text-muted-foreground border border-border/50">

@@ -156,8 +156,8 @@ export function DictionaryProgramModal({
 
                 <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 px-1">
                   <span className="flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-sena-green" strokeWidth={1.8} />
-                    Pronunciación nativa & práctica por voz en 1 clic
+                    <BookOpen className="w-4 h-4 text-sena-green" strokeWidth={1.8} />
+                    Vocabulario, imágenes y audios del programa
                   </span>
                   {onNavigateToEnroll && (
                     <button

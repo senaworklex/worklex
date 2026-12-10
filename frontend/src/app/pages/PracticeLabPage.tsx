@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   BookOpen,
   Code2,
   Wrench,
+  Film,
   PenTool,
   Layers,
   ShieldCheck,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
+import { useAuth } from '../context/AuthContext';
 import { GrammarPracticePanel } from '../components/practice/GrammarPracticePanel';
 import { ReadingPracticePanel } from '../components/practice/ReadingPracticePanel';
 import { WritingPracticePanel } from '../components/practice/WritingPracticePanel';
@@ -22,10 +25,33 @@ import {
 
 type PracticeTab = 'grammar' | 'reading' | 'writing';
 
+function resolvePracticeProgram(raw?: string | null): PracticeProgramId {
+  const norm = (raw || '').toLowerCase();
+  if (norm.includes('mecanic') || norm.includes('mecánica') || norm.includes('3520681')) return 'mecanica';
+  if (norm.includes('multi') || norm.includes('2554901')) return 'multimedia';
+  return 'adso';
+}
+
 export function PracticeLabPage() {
-  const [program, setProgram] = useState<PracticeProgramId>('adso');
-  const [level, setLevel] = useState<'all' | PracticeLevelId>('all');
-  const [activeTab, setActiveTab] = useState<PracticeTab>('grammar');
+  const [searchParams] = useSearchParams();
+  const { user } = useAuth();
+
+  const initialProg = resolvePracticeProgram(
+    searchParams.get('program') ||
+      sessionStorage.getItem('activeProgram') ||
+      sessionStorage.getItem('userProgram') ||
+      user?.program
+  );
+  const qTab = (searchParams.get('tab') || '').toLowerCase();
+  const initialTab: PracticeTab =
+    qTab === 'reading' || qTab === 'writing' || qTab === 'grammar' ? qTab : 'grammar';
+  const qLevel = (searchParams.get('level') || '').toLowerCase();
+  const initialLevel: 'all' | PracticeLevelId =
+    qLevel === 'basic' || qLevel === 'intermediate' || qLevel === 'advanced' ? qLevel : 'all';
+
+  const [program, setProgram] = useState<PracticeProgramId>(initialProg);
+  const [level, setLevel] = useState<'all' | PracticeLevelId>(initialLevel);
+  const [activeTab, setActiveTab] = useState<PracticeTab>(initialTab);
   const [bank, setBank] = useState<PracticeBankResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,7 +106,7 @@ export function PracticeLabPage() {
               </h1>
               <p className="text-sm sm:text-base text-slate-200 leading-relaxed">
                 Fortalece tu inglés técnico SENA con retroalimentación inmediata en escenarios reales de
-                <strong> ADSO (Desarrollo de Software)</strong> y <strong>Mecánica Industrial / Taller</strong>.
+                <strong> ADSO (Software)</strong>, <strong>Mecánica Industrial / Taller</strong> y <strong>Producción Multimedia</strong>.
               </p>
             </div>
 
@@ -129,6 +155,18 @@ export function PracticeLabPage() {
               >
                 <Wrench className="w-4 h-4" />
                 Mecánica / Taller
+              </button>
+              <button
+                type="button"
+                onClick={() => setProgram('multimedia')}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-2 border transition-all cursor-pointer ${
+                  program === 'multimedia'
+                    ? 'bg-[#39A900] text-white border-[#39A900] shadow-xs'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-[#39A900]'
+                }`}
+              >
+                <Film className="w-4 h-4" />
+                Multimedia
               </button>
             </div>
           </div>

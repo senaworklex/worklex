@@ -48,5 +48,4 @@ volumes:
 
 networks:
   worklex_network:
-    name: worklex_network
     driver: bridge

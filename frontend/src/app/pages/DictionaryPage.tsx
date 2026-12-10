@@ -4,18 +4,15 @@ import {
   IconBook2,
   IconPlayerPlay,
   IconSearch,
-  IconSparkles,
   IconPhoto,
   IconVolume,
-  IconMovie,
   IconRefresh,
   IconAlertCircle,
   IconLock,
   IconBuildingStore,
-  IconExternalLink,
 } from '@tabler/icons-react';
 import { Navbar } from '../components/Navbar';
-import { DictionaryCard } from '../components/DictionaryCard';
+import { DictionaryCard, inferThematicCategory } from '../components/DictionaryCard';
 import { useAuth } from '../context/AuthContext';
 import * as api from '../services/api';
 
@@ -48,98 +45,132 @@ export function DictionaryPage() {
   const [selectedProgram, setSelectedProgram] = useState<string>(initialProgram);
   const [selectedLevel, setSelectedLevel] = useState<string>('all');
   const [selectedCompetence, setSelectedCompetence] = useState<string>('all');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedLetter, setSelectedLetter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [terms, setTerms] = useState<any[]>([]);
-  const [videos, setVideos] = useState<api.ProgramVideo[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   const getCleanProgramParam = (prog: string) => {
     const p = (prog || '').toLowerCase();
-    if (p.includes('mecanic') || p.includes('mecánica')) return 'Mecanica';
-    if (p.includes('multi') || p.includes('multimedia')) return 'Multimedia';
-    if (p.includes('adso') || p.includes('software')) return 'ADSO';
+    if (p.includes('mecanic') || p.includes('mecánica') || p.includes('3520681')) return 'Mecanica';
+    if (p.includes('multi') || p.includes('multimedia') || p.includes('2554901')) return 'Multimedia';
+    if (p.includes('adso') || p.includes('software') || p.includes('2670142')) return 'ADSO';
     return prog.split('(')[0].trim();
   };
 
-  const activeDisplayProgram = isAdmin ? selectedProgram : (userProgramRaw || selectedProgram);
+  const getPracticeProgramSlug = (prog: string) => {
+    const p = (prog || '').toLowerCase();
+    if (p.includes('mecanic') || p.includes('mecánica')) return 'mecanica';
+    if (p.includes('multi')) return 'multimedia';
+    return 'adso';
+  };
 
-  // Carga completa de términos y videos educativos sin truncamiento de 20 registros
+  const activeDisplayProgram = selectedProgram || userProgramRaw || 'Análisis y Desarrollo de Software';
+
+  // Carga completa de términos del diccionario técnico
   useEffect(() => {
     let isMounted = true;
-    async function loadTermsAndVideos() {
+    async function loadTerms() {
       setLoading(true);
       try {
         const queryParams = new URLSearchParams();
-        const progParam = isAdmin
-          ? (selectedProgram ? getCleanProgramParam(selectedProgram) : '')
-          : (userProgramRaw ? getCleanProgramParam(userProgramRaw) : '');
+        const progParam = getCleanProgramParam(selectedProgram || userProgramRaw || 'ADSO');
 
         if (progParam) {
           queryParams.append('program', progParam);
         }
-        if (!isAdmin && userFichaCode) {
+        if (!isAdmin && userFichaCode && selectedProgram === initialProgram) {
           queryParams.append('ficha', String(userFichaCode));
         }
 
         const qs = queryParams.toString();
         const url = `/dictionary/${qs ? `?${qs}` : ''}`;
-        const [data, vids] = await Promise.all([
-          api.get<any[]>(url),
-          api.get<api.ProgramVideo[]>(`/dictionary/videos/${qs ? `?${qs}` : ''}`).catch(() =>
-            api.getProgramVideos(progParam || activeDisplayProgram)
-          ),
-        ]);
+        const data = await api.get<any[]>(url);
 
         if (isMounted) {
-          const loadedTerms = Array.isArray(data) ? data : [];
-          setTerms(loadedTerms);
-          setVideos(loadedTerms.length > 0 && Array.isArray(vids) ? vids : []);
+          const onlyWithAudio = Array.isArray(data)
+            ? data.filter((t) => Boolean((t?.audio_url || t?.audioUrl || t?.audio || '').trim()))
+            : [];
+          setTerms(onlyWithAudio);
         }
       } catch (err) {
         console.warn('[DictionaryPage] Error cargando términos de diccionario:', err);
         if (isMounted) {
           setTerms([]);
-          setVideos([]);
         }
       } finally {
         if (isMounted) setLoading(false);
       }
     }
-    loadTermsAndVideos();
+    loadTerms();
     return () => {
       isMounted = false;
     };
-  }, [selectedProgram, isAdmin, userProgramRaw, userFichaCode, activeDisplayProgram]);
+  }, [selectedProgram, isAdmin, userProgramRaw, userFichaCode, activeDisplayProgram, initialProgram]);
 
-  // Filtrado reactivo de términos en el cliente
-  const filteredTerms = useMemo(() => {
-    return terms.filter((term) => {
-      const word = (term.word || term.wordId || term.name || '').toLowerCase();
-      const def = (term.definition || '').toLowerCase();
-      const trans = (term.spanish_translation || term.spanishTranslation || '').toLowerCase();
-      const q = searchQuery.toLowerCase().trim();
-
-      const matchesSearch = !q || word.includes(q) || def.includes(q) || trans.includes(q);
-      const matchesLevel = selectedLevel === 'all' || (term.level || '').toUpperCase() === selectedLevel.toUpperCase();
-      const matchesComp =
-        selectedCompetence === 'all' ||
-        (term.competence || term.skill || '').toLowerCase().includes(selectedCompetence.toLowerCase());
-
-      return matchesSearch && matchesLevel && matchesComp;
+  // Categorías temáticas y letras alfabéticas disponibles dinámicamente
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    terms.forEach((t) => {
+      const w = t.word || t.wordId || t.name || '';
+      set.add(inferThematicCategory(w, t.definition || '', t.program || activeDisplayProgram));
     });
-  }, [terms, searchQuery, selectedLevel, selectedCompetence]);
+    return Array.from(set).sort();
+  }, [terms, activeDisplayProgram]);
 
-  // Contadores de cabecera (Palabras, Imágenes, Audios, Videos) 100% reactivos con useMemo sobre filteredTerms
-  const { totalTermsCount, totalAudiosCount, totalImagesCount, totalVideosCount } = useMemo(() => {
-    const activeVideosCount = filteredTerms.length > 0 ? videos.length : 0;
+  const availableLetters = useMemo(() => {
+    const set = new Set<string>();
+    terms.forEach((t) => {
+      const w = (t.word || t.wordId || t.name || '').trim();
+      if (w) set.add(w[0].toUpperCase());
+    });
+    return Array.from(set).sort();
+  }, [terms]);
+
+  // Filtrado reactivo de términos en el cliente (búsqueda + nivel + habilidad + tema + orden alfabético)
+  const filteredTerms = useMemo(() => {
+    return terms
+      .filter((term) => {
+        const word = (term.word || term.wordId || term.name || '').toLowerCase();
+        const def = (term.definition || '').toLowerCase();
+        const trans = (term.spanish_translation || term.spanishTranslation || '').toLowerCase();
+        const q = searchQuery.toLowerCase().trim();
+        const cat = inferThematicCategory(word, def, term.program || activeDisplayProgram);
+
+        const matchesSearch = !q || word.includes(q) || def.includes(q) || trans.includes(q);
+        const matchesLevel = selectedLevel === 'all' || (term.level || '').toUpperCase() === selectedLevel.toUpperCase();
+        const matchesComp =
+          selectedCompetence === 'all' ||
+          (term.competence || term.skill || '').toLowerCase().includes(selectedCompetence.toLowerCase());
+        const matchesCat = selectedCategory === 'all' || cat === selectedCategory;
+        const matchesLetter = selectedLetter === 'all' || word.startsWith(selectedLetter.toLowerCase());
+
+        return matchesSearch && matchesLevel && matchesComp && matchesCat && matchesLetter;
+      })
+      .sort((a, b) => {
+        const wa = (a.word || a.wordId || a.name || '').toLowerCase();
+        const wb = (b.word || b.wordId || b.name || '').toLowerCase();
+        return wa.localeCompare(wb);
+      });
+  }, [terms, searchQuery, selectedLevel, selectedCompetence, selectedCategory, selectedLetter, activeDisplayProgram]);
+
+  const handlePracticeSkill = (tab: 'grammar' | 'reading' | 'writing', term: any) => {
+    const progSlug = getPracticeProgramSlug(term?.program || activeDisplayProgram);
+    const lvl = (term?.level || 'A1').toUpperCase();
+    const levelSlug = lvl === 'B2' ? 'advanced' : lvl === 'B1' ? 'intermediate' : 'basic';
+    navigate(`/practice?program=${progSlug}&tab=${tab}&level=${levelSlug}`);
+  };
+
+  // Contadores de cabecera (Palabras, Imágenes y Audios)
+  const { totalTermsCount, totalAudiosCount, totalImagesCount } = useMemo(() => {
     return {
       totalTermsCount: filteredTerms.length,
       totalAudiosCount: filteredTerms.filter((t) => Boolean(t.audio_url || t.audioUrl || t.audio)).length,
       totalImagesCount: filteredTerms.filter((t) => Boolean(t.image_url || t.imageUrl || t.image)).length,
-      totalVideosCount: activeVideosCount,
     };
-  }, [filteredTerms, videos]);
+  }, [filteredTerms]);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
@@ -150,61 +181,52 @@ export function DictionaryPage() {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 text-xs font-semibold mb-2">
-              <IconSparkles size={14} />
-              <span>Plataforma Lingüística Especializada SENA</span>
+              <IconBook2 size={14} />
+              <span>Diccionario Técnico SENA</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Diccionario Técnico Institucional
+              Vocabulario Técnico por Programa
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Catálogo completo de vocabulario técnico segmentado por programa y ficha de formación con recursos multimedia.
+              Consulta términos en inglés, definiciones, imágenes y audios de pronunciación según tu programa de formación.
             </p>
           </div>
 
-          {isAdmin ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {SENA_PROGRAMS.map((prog) => {
-                const isSelected =
-                  selectedProgram.toLowerCase().includes(prog.name.toLowerCase()) ||
-                  selectedProgram.toLowerCase().includes(prog.id.toLowerCase());
-                return (
-                  <button
-                    key={prog.id}
-                    type="button"
-                    onClick={() => setSelectedProgram(prog.name)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-200 dark:ring-emerald-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    {prog.name}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2.5 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800 rounded-2xl">
-              <IconBuildingStore size={20} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <div>
-                <p className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wider">
-                  Programa Asignado
-                </p>
-                <p className="text-xs font-bold text-slate-800 dark:text-white">
-                  {activeDisplayProgram || 'Formación Técnica'} {userFichaCode ? `(Ficha: ${userFichaCode})` : ''}
-                </p>
-              </div>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {SENA_PROGRAMS.map((prog) => {
+              const isSelected =
+                selectedProgram.toLowerCase().includes(prog.name.toLowerCase()) ||
+                selectedProgram.toLowerCase().includes(prog.id.toLowerCase()) ||
+                (prog.id === 'MECANICA' && selectedProgram.toLowerCase().includes('mecanic'));
+              return (
+                <button
+                  key={prog.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedProgram(prog.name);
+                    setSelectedCategory('all');
+                    setSelectedLetter('all');
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-200 dark:ring-emerald-900'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {prog.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Cuadrícula de 4 Contadores Reactivos (Palabras, Imágenes, Audios, Videos) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        {/* Cuadrícula de Contadores (Palabras, Imágenes y Audios) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Palabras</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalTermsCount}</p>
-              <p className="text-[10px] text-slate-400">Homologadas en PostgreSQL</p>
+              <p className="text-[10px] text-slate-400">Términos disponibles</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
               <IconBook2 className="w-5 h-5" stroke={1.8} />
@@ -215,7 +237,7 @@ export function DictionaryPage() {
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Imágenes</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalImagesCount}</p>
-              <p className="text-[10px] text-slate-400">Con Resiliencia Vectorial</p>
+              <p className="text-[10px] text-slate-400">Material visual del programa</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-teal-50 dark:bg-teal-950/50 flex items-center justify-center text-teal-600 dark:text-teal-400">
               <IconPhoto className="w-5 h-5" stroke={1.8} />
@@ -226,21 +248,10 @@ export function DictionaryPage() {
             <div>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Audios</p>
               <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalAudiosCount}</p>
-              <p className="text-[10px] text-slate-400">Play / Pause y TTS Nativo</p>
+              <p className="text-[10px] text-slate-400">Audio de pronunciación</p>
             </div>
             <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 flex items-center justify-center text-sky-600 dark:text-sky-400">
               <IconVolume className="w-5 h-5" stroke={1.8} />
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between">
-            <div>
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Videos</p>
-              <p className="text-2xl font-bold text-slate-900 dark:text-white mt-0.5">{totalVideosCount}</p>
-              <p className="text-[10px] text-slate-400">Cápsulas Formativas</p>
-            </div>
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 flex items-center justify-center text-indigo-600 dark:text-indigo-400">
-              <IconMovie className="w-5 h-5" stroke={1.8} />
             </div>
           </div>
         </div>
@@ -286,13 +297,28 @@ export function DictionaryPage() {
                 <option value="Listening">Listening (Escucha)</option>
               </select>
 
-              {(searchQuery || selectedLevel !== 'all' || selectedCompetence !== 'all') && (
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-xs font-semibold text-slate-700 dark:text-slate-300 focus:outline-hidden cursor-pointer"
+              >
+                <option value="all">Todas las Temáticas</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+
+              {(searchQuery || selectedLevel !== 'all' || selectedCompetence !== 'all' || selectedCategory !== 'all' || selectedLetter !== 'all') && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     setSelectedLevel('all');
                     setSelectedCompetence('all');
+                    setSelectedCategory('all');
+                    setSelectedLetter('all');
                   }}
                   className="p-2 rounded-xl text-slate-500 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   title="Limpiar filtros"
@@ -303,11 +329,45 @@ export function DictionaryPage() {
             </div>
           </div>
 
+          {/* Índice Alfabético A-Z para navegación rápida */}
+          {availableLetters.length > 0 && (
+            <div className="bg-white dark:bg-slate-900 px-4 py-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-xs flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1.5">
+                Índice A–Z:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedLetter('all')}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  selectedLetter === 'all'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                }`}
+              >
+                Todas
+              </button>
+              {availableLetters.map((letter) => (
+                <button
+                  key={letter}
+                  type="button"
+                  onClick={() => setSelectedLetter(selectedLetter === letter ? 'all' : letter)}
+                  className={`w-7 h-7 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center justify-center ${
+                    selectedLetter === letter
+                      ? 'bg-[#00324D] text-white'
+                      : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200/70 dark:border-slate-700'
+                  }`}
+                >
+                  {letter}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Cuadrícula de Tarjetas o Estado Vacío Profesional */}
           {loading ? (
             <div className="py-20 text-center text-slate-500">
               <div className="w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-              <p className="text-sm font-medium">Cargando catálogo técnico homologado...</p>
+              <p className="text-sm font-medium">Cargando diccionario técnico...</p>
             </div>
           ) : filteredTerms.length > 0 ? (
             <div className="space-y-8">
@@ -320,67 +380,10 @@ export function DictionaryPage() {
                       program: term.program || activeDisplayProgram || 'Formación Técnica',
                     }}
                     activeProgram={activeDisplayProgram}
+                    onPracticeSkill={handlePracticeSkill}
                   />
                 ))}
               </div>
-
-              {/* Videos Educativos del Programa Activo */}
-              {videos.length > 0 && (
-                <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-6 shadow-xs space-y-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                        Videos Educativos — {activeDisplayProgram || 'Formación Técnica'}
-                      </h2>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Recursos audiovisuales de apoyo técnico en inglés para tu programa activo.
-                      </p>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800">
-                      {videos.length} videos
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {videos.map((vid) => (
-                      <div
-                        key={vid.id}
-                        className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 flex flex-col justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2 mb-2">
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                              <IconMovie size={15} />
-                              <span>{vid.program}</span>
-                            </span>
-                            {vid.duration && (
-                              <span className="text-[11px] font-mono text-slate-500 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700">
-                                {vid.duration}
-                              </span>
-                            )}
-                          </div>
-                          <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug mb-1.5">
-                            {vid.title}
-                          </h3>
-                          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                            {vid.description}
-                          </p>
-                        </div>
-
-                        <a
-                          href={vid.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
-                        >
-                          <IconExternalLink size={14} />
-                          <span>Reproducir Video Educativo</span>
-                        </a>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* Botón de evaluación habilitado cuando hay términos */}
               <div className="flex justify-center pt-2">
