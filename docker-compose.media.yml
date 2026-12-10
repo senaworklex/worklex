@@ -1,20 +1,15 @@
-version: '3.8'
-
 services:
   worklex_minio:
-    image: minio/minio:latest
+    image: chrislusf/seaweedfs:latest
     container_name: worklex_minio
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-Admin123*}
+    restart: unless-stopped
+    command: ["server", "-s3", "-s3.port=9000", "-dir=/data"]
     ports:
       - "9000:9000"
-      - "9001:9001"
-    command: server /data --console-address ":9001"
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9000 && curl -s -o /dev/null http://127.0.0.1:9000/"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -23,55 +18,12 @@ services:
       worklex_network:
         aliases:
           - minio
+          - worklex_minio
     deploy:
       resources:
         limits:
-          cpus: '0.30'
-          memory: 256M
-
-  worklex_minio_provision:
-    image: minio/minio:latest
-    container_name: worklex_minio_provision
-    restart: "no"
-    depends_on:
-      - worklex_minio
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-Admin123*}
-    volumes:
-      - ./minio-seed:/seed:ro
-    networks:
-      - worklex_network
-    deploy:
-      resources:
-        limits:
-          cpus: '0.20'
-          memory: 100M
-    entrypoint: >
-      /bin/sh -c "
-      echo 'Esperando que MinIO arranque...';
-      sleep 2;
-      mc alias set localminio http://minio:9000 $${MINIO_ROOT_USER:-admin} $${MINIO_ROOT_PASSWORD:-Admin123*};
-
-      echo 'Creando buckets requeridos...';
-      mc mb --ignore-existing localminio/dictionary-audios;
-      mc mb --ignore-existing localminio/dictionary-images;
-      mc mb --ignore-existing localminio/dictionary-videos;
-      mc mb --ignore-existing localminio/exam-audios;
-      mc mb --ignore-existing localminio/exam-submissions;
-
-      echo 'Configurando lectura publica...';
-      mc anonymous set download localminio/dictionary-audios;
-      mc anonymous set download localminio/dictionary-images;
-      mc anonymous set download localminio/dictionary-videos;
-
-      echo 'Copiando archivos multimedia si existen...';
-      mc cp --recursive /seed/dictionary-audios/ localminio/dictionary-audios/ || true;
-      mc cp --recursive /seed/dictionary-images/ localminio/dictionary-images/ || true;
-
-      echo 'Aprovisionamiento MinIO completado con exito.';
-      exit 0;
-      "
+          cpus: '0.50'
+          memory: 384M
 
 volumes:
   minio_data:

@@ -7,7 +7,15 @@ echo "============================================================"
 
 MINIO_HOST="${MINIO_ENDPOINT:-http://minio:9000}"
 USER="${MINIO_ROOT_USER:-admin}"
-PASSWORD="${MINIO_ROOT_PASSWORD:-Admin123*}"
+if [ -s "/run/secrets/minio_root_password" ]; then
+    PASSWORD="$(tr -d '\r\n' < /run/secrets/minio_root_password)"
+else
+    PASSWORD="${MINIO_ROOT_PASSWORD:-}"
+fi
+if [ -z "$PASSWORD" ]; then
+    echo "ERROR: MINIO_ROOT_PASSWORD no disponible (verifica HashiCorp Vault o entorno local)." >&2
+    exit 1
+fi
 
 echo "Esperando que el servicio MinIO esté listo en $MINIO_HOST..."
 MAX_RETRIES=30
@@ -26,7 +34,8 @@ done
 echo "Conexión exitosa a MinIO."
 
 # 1. Creación idempotente de buckets requeridos
-REQUIRED_BUCKETS="dictionary-audios dictionary-images dictionary-videos exam-audios exam-submissions"
+DEFAULT_BUCKET="${MINIO_DEFAULT_BUCKET:-worklex-media}"
+REQUIRED_BUCKETS="${DEFAULT_BUCKET} dictionary-audios dictionary-images dictionary-videos exam-audios exam-submissions"
 
 echo "Verificando / Creando buckets requeridos..."
 for bucket in $REQUIRED_BUCKETS; do
@@ -40,6 +49,7 @@ done
 
 # 2. Aplicación de políticas públicas de descarga (Obligatoria e Idempotente)
 echo "Configurando política pública de descarga para buckets multimedia..."
+mc anonymous set download "localminio/${DEFAULT_BUCKET}" || true
 mc anonymous set download localminio/dictionary-audios || true
 mc anonymous set download localminio/dictionary-images || true
 mc anonymous set download localminio/dictionary-videos || true

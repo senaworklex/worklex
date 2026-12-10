@@ -6,10 +6,11 @@ import {
 } from "../types/dictionary";
 
 const API_BASE = (() => {
-  if (typeof window !== 'undefined') {
-    return '/api';
+  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (configured) {
+    return configured;
   }
-  return import.meta.env.VITE_API_URL || '/api';
+  return '/api';
 })();
 
 function getAuthHeaders(): Record<string, string> {

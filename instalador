@@ -1,3 +1,5 @@
-sh limpia
-docker network create worklex_network
-docker compose -f docker-compose.yml -f docker-compose.db.yml -f docker-compose.media.yml -f docker-compose.proxy.yml -f docker-compose.vault.yml -f docker-compose.firewall.yml -f docker-compose.auth.yml up -d --build
+#!/usr/bin/env bash
+set -euo pipefail
+
+docker network inspect worklex_network >/dev/null 2>&1 || docker network create worklex_network
+./scripts/vault-init.sh --up

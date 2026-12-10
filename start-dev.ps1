@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # WORKLEX - Script de Inicio y Verificación Automática (1-Clic)
 # Entorno 100% Autónomo para Windows / PowerShell
 # ==============================================================================
@@ -144,8 +144,7 @@ function Test-Endpoint {
 Write-Host "Esperando inicio completo de componentes web y APIs..." -ForegroundColor DarkGray
 Start-Sleep -Seconds 4
 
-$minioOk   = Test-Endpoint -Name "MinIO API (S3)"       -Url "http://localhost:9000/minio/health/live" -ExpectedCodes @(200)
-$minioWeb  = Test-Endpoint -Name "MinIO Consola Web"   -Url "http://localhost:9001"                  -ExpectedCodes @(200)
+$minioOk   = Test-Endpoint -Name "SeaweedFS S3 API"     -Url "http://localhost:9000/" -ExpectedCodes @(200, 403)
 $backendOk = Test-Endpoint -Name "Backend API (Django)" -Url "http://localhost:8000/api/dictionary/"   -ExpectedCodes @(200, 401)
 $frontOk   = Test-Endpoint -Name "Frontend (Vite)"      -Url "http://localhost:5173"                  -ExpectedCodes @(200)
 $proxyOk   = Test-Endpoint -Name "Nginx Proxy (CRS)"    -Url "http://localhost"                       -ExpectedCodes @(200, 301, 302)
@@ -159,15 +158,15 @@ Write-Host "Acceso a la plataforma:" -ForegroundColor Cyan
 Write-Host "  * Aplicación Web (Frontend):      http://localhost:5173" -ForegroundColor White
 Write-Host "  * Nginx Reverse Proxy:            http://localhost  /  https://localhost" -ForegroundColor White
 Write-Host "  * Backend API & Diccionario:      http://localhost:8000/api/" -ForegroundColor White
-Write-Host "  * Consola MinIO Storage:          http://localhost:9001  (User: admin / Pass: Admin123*)" -ForegroundColor White
+Write-Host "  * Consola MinIO Storage:          http://localhost:9001  (Credenciales gestionadas en Vault)" -ForegroundColor White
 Write-Host "  * MinIO S3 API:                   http://localhost:9000" -ForegroundColor White
 Write-Host "  * Keycloak Autenticación:         http://localhost:8080" -ForegroundColor White
 Write-Host "  * HashiCorp Vault:                http://localhost:8200" -ForegroundColor White
-Write-Host "  * PostgreSQL Persistencia:        localhost:5432  (DB: SENA / User: admin)" -ForegroundColor White
+Write-Host "  * PostgreSQL Persistencia:        localhost:5432  (Credenciales gestionadas en Vault)" -ForegroundColor White
 Write-Host ""
 Write-Host "SuperAdmin inicial disponible:" -ForegroundColor Cyan
 Write-Host "  * Email:    superadmin@worklex.com" -ForegroundColor Yellow
-Write-Host "  * Password: SuperAdmin123*" -ForegroundColor Yellow
+Write-Host "  * Password: (gestionada en HashiCorp Vault: secret/worklex/app -> SUPERADMIN_PASSWORD)" -ForegroundColor Yellow
 Write-Host ""
 Write-Host "Para detener el stack completo:" -ForegroundColor Gray
 Write-Host "  docker compose down" -ForegroundColor Gray

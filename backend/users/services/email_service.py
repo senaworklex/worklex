@@ -177,7 +177,7 @@ def send_via_smtp_brevo(
     sender_email = "sworklex@gmail.com"
 
     if not smtp_user or not smtp_pass:
-        err_msg = "Credenciales SMTP incompletas en .env (EMAIL_HOST_USER o EMAIL_HOST_PASSWORD no configurados)"
+        err_msg = "Credenciales SMTP incompletas en Vault/entorno (EMAIL_HOST_USER o EMAIL_HOST_PASSWORD no configurados)"
         logger.warning("[EmailService] %s", err_msg)
         return False, err_msg
 
@@ -306,6 +306,20 @@ def send_otp_email(recipient_email: str, otp_code: str) -> bool:
     """
     success, _ = send_otp_email_detailed(recipient_email, otp_code)
     return success
+
+
+def send_otp_email_async(recipient_email: str, otp_code: str) -> threading.Thread:
+    """
+    Envía el código OTP de forma asíncrona en un hilo secundario no bloqueante.
+    Mantiene compatibilidad con users.services.__init__.
+    """
+    thread = threading.Thread(
+        target=send_otp_email,
+        args=(recipient_email, otp_code),
+        daemon=True,
+    )
+    thread.start()
+    return thread
 
 
 def send_transactional_email(

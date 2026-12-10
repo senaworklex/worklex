@@ -21,6 +21,12 @@ from .Views.api_views import (
     ExamReviewView,
 )
 from .Views.media_views import MediaProxyAPIView, MediaUploadAPIView
+from .Views.practice_views import (
+    PracticeModulesAPIView,
+    PracticeEvaluateGrammarAPIView,
+    PracticeEvaluateReadingAPIView,
+    PracticeEvaluateWritingAPIView,
+)
 from .Views.exam_views import (
     SpeakingSubmissionAPIView, ExamTTSAPIView,
     ExamStartAPIView, ExamAdaptiveBankAPIView, ExamEvaluateStepAPIView,
@@ -133,6 +139,16 @@ urlpatterns = [
     path('instructor/students-tracking',            TeacherTrackingView.as_view(),       name='instructor-students-tracking'),
     path('teacher/students-tracking/',              TeacherTrackingView.as_view(),       name='teacher-students-tracking-slash'),
     path('teacher/students-tracking',               TeacherTrackingView.as_view(),       name='teacher-students-tracking'),
+
+    # ── Módulos Independientes de Práctica Formativa (Grammar, Reading, Writing) ──
+    path('practice/modules/',          PracticeModulesAPIView.as_view(),         name='practice-modules-slash'),
+    path('practice/modules',           PracticeModulesAPIView.as_view(),         name='practice-modules'),
+    path('practice/evaluate-grammar/', PracticeEvaluateGrammarAPIView.as_view(), name='practice-eval-grammar-slash'),
+    path('practice/evaluate-grammar',  PracticeEvaluateGrammarAPIView.as_view(), name='practice-eval-grammar'),
+    path('practice/evaluate-reading/', PracticeEvaluateReadingAPIView.as_view(), name='practice-eval-reading-slash'),
+    path('practice/evaluate-reading',  PracticeEvaluateReadingAPIView.as_view(), name='practice-eval-reading'),
+    path('practice/evaluate-writing/', PracticeEvaluateWritingAPIView.as_view(), name='practice-eval-writing-slash'),
+    path('practice/evaluate-writing',  PracticeEvaluateWritingAPIView.as_view(), name='practice-eval-writing'),
 
     # ── ViewSets ───────────────────────────────────────────────────────
     path('', include(router.urls)),

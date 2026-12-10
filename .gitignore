@@ -28,6 +28,16 @@ build/
 *.env
 *.env.local
 !.env.example
+.env.secrets*
+
+# HashiCorp Vault runtime state, unseal keys & AppRole credentials
+vault/init/
+vault/approle/
+vault/data/
+vault/logs/
+data/
+*.vault-keys*
+vault-keys.json
 
 # SSL & Certificados
 certbot/

@@ -1762,6 +1762,14 @@ export function DashboardPage({ defaultTab }: { defaultTab?: "overview" | "study
               </button>
               <button
                 type="button"
+                onClick={() => navigate("/practice")}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors cursor-pointer"
+                title="Práctica formativa independiente de Gramática, Lectura y Escritura"
+              >
+                Práctica Formativa
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setActiveMainTab("overview");
                   setOverviewSubTab("stats");

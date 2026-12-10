@@ -16,6 +16,7 @@ const UsersPage = lazy(() => import("./pages/UsersPage"));
 const TeacherDashboard = lazy(() => import("./pages/TeacherDashboard"));
 const TeacherDictionariesPage = lazy(() => import("./pages/TeacherDictionariesPage"));
 const DictionaryPage = lazy(() => import("./pages/DictionaryPage"));
+const PracticeLabPage = lazy(() => import("./pages/PracticeLabPage"));
 const MediaPage = lazy(() => import("./pages/MediaPage"));
 const ProfilePage = lazy(() => import("./pages/ProfilePage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
@@ -84,6 +85,22 @@ export const router = createBrowserRouter([
         element: (
           <ProtectedRoute allowedRoles={["student", "teacher", "admin", "superadmin"]}>
             {withSuspense(DictionaryPage)}
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "/practice",
+        element: (
+          <ProtectedRoute allowedRoles={["student", "teacher", "admin", "superadmin"]}>
+            {withSuspense(PracticeLabPage)}
+          </ProtectedRoute>
+        ),
+      },
+      {
+        path: "/practica",
+        element: (
+          <ProtectedRoute allowedRoles={["student", "teacher", "admin", "superadmin"]}>
+            {withSuspense(PracticeLabPage)}
           </ProtectedRoute>
         ),
       },

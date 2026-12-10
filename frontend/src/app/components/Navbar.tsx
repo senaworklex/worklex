@@ -52,6 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({ links, activePath, onLinkClick }
       path: user?.role === "student" ? "/dashboard" : user?.role === "teacher" ? "/instructor/dashboard" : "/admin",
     },
     { label: "Diccionario Técnico", path: "/dictionary" },
+    { label: "Práctica Formativa", path: "/practice" },
   ];
 
   const navLinks = links || defaultLinks;

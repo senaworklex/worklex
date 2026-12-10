@@ -2,11 +2,13 @@ from django.db import migrations
 
 
 def create_superadmin(apps, schema_editor):
+    import os
     from django.contrib.auth.hashers import make_password
     Person = apps.get_model('users', 'Person')
     User = apps.get_model('users', 'User')
 
-    email = 'superadmin@worklex.com'
+    email = os.environ.get('SUPERADMIN_EMAIL', 'superadmin@worklex.com').strip().lower()
+    raw_password = os.environ.get('SUPERADMIN_PASSWORD', '').strip() or None
     doc_num = '0000000000'
 
     person = Person.objects.filter(doc_num=doc_num).first()
@@ -20,7 +22,9 @@ def create_superadmin(apps, schema_editor):
     else:
         person = Person.objects.create(
             email=email,
-            password=make_password('SuperAdmin123*'),
+            # Si SUPERADMIN_PASSWORD aún no está inyectada en migración, se crea con hash inutilizable
+            # hasta que el comando 'create_superadmin' sincronice la contraseña desde HashiCorp Vault.
+            password=make_password(raw_password),
             doc_type='CC',
             doc_num=doc_num,
             first_name='Super',

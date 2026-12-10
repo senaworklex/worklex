@@ -1,26 +1,88 @@
 services:
 
+  # ── 0. Secret Management: HashiCorp Vault (Servidor + Agente RAM tmpfs) ─────
+  vault:
+    image: hashicorp/vault:1.15.6
+    container_name: worklex_vault
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8200:8200"
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_ADDR: "http://127.0.0.1:8200"
+    volumes:
+      - ./config/vault.hcl:/vault/config/vault.hcl:ro
+      - vault_data:/vault/data
+      - vault_logs:/vault/logs
+    command: vault server -config=/vault/config/vault.hcl
+    healthcheck:
+      test: ["CMD-SHELL", "vault status >/dev/null 2>&1; rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 2 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          cpus: '0.20'
+          memory: 128M
+    networks:
+      worklex_network:
+        aliases:
+          - vault
+          - worklex_vault
+
+  vault_agent:
+    image: hashicorp/vault:1.15.6
+    container_name: worklex_vault_agent
+    restart: unless-stopped
+    depends_on:
+      vault:
+        condition: service_healthy
+    environment:
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_ADDR: ${VAULT_ADDR:-http://worklex_vault:8200}
+    volumes:
+      - ./vault/agent.hcl:/vault/config/agent.hcl:ro
+      - ./vault/templates:/vault/templates:ro
+      - ./vault/approle:/vault/approle:ro
+      - ./vault/scripts/vault-agent-entrypoint.sh:/vault/scripts/vault-agent-entrypoint.sh:ro
+      - vault_secrets_db:/run/secrets/db
+      - vault_secrets_minio:/run/secrets/minio
+      - vault_secrets_auth:/run/secrets/auth
+      - vault_secrets_backend:/run/secrets/backend
+    entrypoint: ["/bin/sh", "/vault/scripts/vault-agent-entrypoint.sh"]
+    deploy:
+      resources:
+        limits:
+          cpus: '0.15'
+          memory: 96M
+    networks:
+      - worklex_network
+
   # ── 1. Base de Datos Relacional PostgreSQL ──────────────────────────────────
   worklex_persistencia:
     image: postgres:16-alpine
     container_name: worklex_persistencia
     restart: unless-stopped
+    depends_on:
+      - vault_agent
     env_file:
       - .env
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-postgres}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-WorklexSecurePass2026!}
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_WAIT_TIMEOUT: ${VAULT_WAIT_TIMEOUT:-60}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - worklex_data:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
-      # - ./postgres/conf/postgresql.conf:/etc/postgresql/postgresql.conf:ro
-      # - ./postgres/conf/custom.conf:/etc/postgresql/custom.conf:ro
-    # command: >
-    #   postgres
-    #   -c config_file=/etc/postgresql/postgresql.conf
+      - ./vault/scripts/postgres-entrypoint.sh:/vault/scripts/postgres-entrypoint.sh:ro
+      - vault_secrets_db:/run/secrets:ro
+    entrypoint: ["/bin/sh", "/vault/scripts/postgres-entrypoint.sh"]
+    command: ["postgres"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-postgres}"]
       interval: 10s
@@ -36,84 +98,34 @@ services:
     networks:
       - worklex_network
 
-  # ── 2. Almacenamiento de Objetos S3 MinIO ───────────────────────────────────
+  # ── 2. Almacenamiento de Objetos S3 Compatible (SeaweedFS S3) ───────────────
   worklex_minio:
-    image: minio/minio:latest
+    image: chrislusf/seaweedfs:latest
     container_name: worklex_minio
     restart: unless-stopped
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-Admin123*}
+    command: ["server", "-s3", "-s3.port=9000", "-dir=/data"]
     ports:
       - "9000:9000"
-      - "9001:9001"
     volumes:
       - minio_data:/data
-      - ./minio-seed:/seed:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9000 && curl -s -o /dev/null http://127.0.0.1:9000/"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 10s
     deploy:
       resources:
         limits:
-          cpus: '0.30'
-          memory: 256M
+          cpus: '0.50'
+          memory: 384M
     networks:
       worklex_network:
         aliases:
           - minio
           - worklex_minio
 
-  # ── 3. Aprovisionamiento Inicial MinIO (Buckets y Permisos) ─────────────────
-  worklex_minio_provision:
-    image: curlimages/curl:latest
-    container_name: worklex_minio_provision
-    restart: "no"
-    depends_on:
-      - worklex_minio
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-Admin123*}
-    volumes:
-      - ./minio-seed:/seed:ro
-    networks:
-      - worklex_network
-    deploy:
-      resources:
-        limits:
-          cpus: '0.20'
-          memory: 100M
-    entrypoint: >
-      /bin/sh -c "
-      echo 'Esperando que MinIO arranque...';
-      sleep 2;
-      mc alias set localminio http://minio:9000 $${MINIO_ROOT_USER:-admin} $${MINIO_ROOT_PASSWORD:-Admin123*};
-
-      echo 'Creando buckets requeridos...';
-      mc mb --ignore-existing localminio/dictionary-audios;
-      mc mb --ignore-existing localminio/dictionary-images;
-      mc mb --ignore-existing localminio/dictionary-videos;
-      mc mb --ignore-existing localminio/exam-audios;
-      mc mb --ignore-existing localminio/exam-submissions;
-
-      echo 'Configurando políticas públicas de descarga...';
-      mc anonymous set download localminio/dictionary-audios;
-      mc anonymous set download localminio/dictionary-images;
-      mc anonymous set download localminio/dictionary-videos;
-
-      echo 'Copiando semillas multimedia si existen...';
-      mc cp --recursive /seed/dictionary-audios/ localminio/dictionary-audios/ || true;
-      mc cp --recursive /seed/dictionary-images/ localminio/dictionary-images/ || true;
-
-      echo 'Aprovisionamiento MinIO completado exitosamente.';
-      exit 0;
-      "
-
-  # ── 4. Backend Django (API REST + Gunicorn) ─────────────────────────────────
+  # ── 3. Backend Django (API REST + Gunicorn + Aprovisionamiento S3 boto3) ────
   worklex_backend:
     build:
       context: ./backend
@@ -123,52 +135,41 @@ services:
     env_file:
       - .env
     environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:-worklex.cloudsenactpi.net}
+      SERVER_IP: ${SERVER_IP:-172.10.1.34}
       POSTGRES_HOST: ${POSTGRES_HOST:-worklex_persistencia}
       POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_DB: ${POSTGRES_DB:-sena}
-      POSTGRES_USER: ${POSTGRES_USER:-admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-Admin123*}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
       DB_HOST: ${DB_HOST:-worklex_persistencia}
       DB_PORT: ${DB_PORT:-5432}
-      DB_NAME: ${DB_NAME:-sena}
-      DB_USER: ${DB_USER:-admin}
-      DB_PASSWORD: ${DB_PASSWORD:-Admin123*}
-      EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
-      EMAIL_HOST: ${EMAIL_HOST:-smtp.gmail.com}
-      EMAIL_PORT: ${EMAIL_PORT:-587}
-      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
-      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-sworklex@gmail.com}
-      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
-      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-WorkLex SENA <sworklex@gmail.com>}
-      RESEND_API_KEY: "re_hDAM2KfU_GH2EzcLiiSUAvToa9hh4Re2g"
-      EMAIL_TIMEOUT: 1
+      DB_NAME: ${DB_NAME:-postgres}
+      DB_USER: ${DB_USER:-postgres}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-http://worklex_minio:9000}
+      MINIO_DEFAULT_BUCKET: ${MINIO_DEFAULT_BUCKET:-worklex-media}
+      S3_ALLOW_ANONYMOUS: ${S3_ALLOW_ANONYMOUS:-true}
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_REQUIRED: ${VAULT_REQUIRED:-true}
+      VAULT_ADDR: ${VAULT_ADDR:-http://worklex_vault:8200}
+      VAULT_SECRETS_FILE: /run/secrets/backend.env
+      VAULT_WAIT_TIMEOUT: ${VAULT_WAIT_TIMEOUT:-60}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${DJANGO_PORT:-8000}:8000"
     volumes:
       - ./backend:/app
+      - ./minio-seed:/seed:ro
       - worklex_staticfiles:/app/staticfiles
+      - vault_secrets_backend:/run/secrets:ro
     working_dir: /app
     depends_on:
-      - worklex_persistencia
-      - worklex_minio
-    entrypoint: []
-    command: >
-      sh -c "
-      echo 'Esperando PostgreSQL en worklex_persistencia:5432...' &&
-      until python -c \"import socket; s = socket.socket(); s.connect(('worklex_persistencia', 5432)); s.close()\" 2>/dev/null; do
-        sleep 1
-      done &&
-      echo 'PostgreSQL listo. Ejecutando migraciones...' &&
-      (python manage.py migrate --noinput || python manage.py migrate --fake-initial --noinput || python manage.py migrate --fake --noinput || true) &&
-      echo 'Recopilando archivos estáticos de Django...' &&
-      python manage.py collectstatic --noinput &&
-      echo 'Inicializando diccionarios técnicos SENA (ADSO, Mecánica, Multimedia)...' &&
-      (python manage.py seed_all_dictionaries || python manage.py import_adso_dictionary || python manage.py seed_adso_dictionary || true) &&
-      (python manage.py create_superadmin || true) &&
-      (python manage.py upload_adso_assets || true) &&
-      echo 'Iniciando servidor WSGI Gunicorn (2 workers)...' &&
-      gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2 --threads 2 --timeout 120
-      "
+      vault_agent:
+        condition: service_started
+      worklex_persistencia:
+        condition: service_healthy
+      worklex_minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/app/entrypoint.sh"]
+    command: ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "2", "--timeout", "120"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/admin/login/')"]
       interval: 30s
@@ -185,23 +186,38 @@ services:
     networks:
       - worklex_network
 
-  # ── 5. Frontend React + Vite SPA ───────────────────────────────────────────
+  # ── 5. Frontend React + Vite SPA ────────────────────────────────────────────
   worklex_frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        DOMAIN_NAME: ${DOMAIN_NAME:-worklex.cloudsenactpi.net}
+        SERVER_IP: ${SERVER_IP:-172.10.1.34}
+        VITE_API_URL: ${VITE_API_URL:-/api}
+        VITE_MEDIA_URL: ${VITE_MEDIA_URL:-https://worklex.cloudsenactpi.net}
+        VITE_HMR_HOST: ${VITE_HMR_HOST:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
+        VITE_HMR_PROTOCOL: ${VITE_HMR_PROTOCOL:-wss}
+        VITE_HMR_CLIENT_PORT: ${VITE_HMR_CLIENT_PORT:-443}
     container_name: worklex_frontend
     restart: unless-stopped
     ports:
-      - "5173:5173"
+      - "127.0.0.1:${VITE_PORT:-5173}:5173"
     environment:
-      - BACKEND_URL=http://worklex_backend:8000
-      - NODE_OPTIONS=--max-old-space-size=4096
+      BACKEND_URL: ${BACKEND_URL:-http://worklex_backend:8000}
+      DOMAIN_NAME: ${DOMAIN_NAME:-worklex.cloudsenactpi.net}
+      SERVER_IP: ${SERVER_IP:-172.10.1.34}
+      VITE_API_URL: ${VITE_API_URL:-/api}
+      VITE_MEDIA_URL: ${VITE_MEDIA_URL:-https://worklex.cloudsenactpi.net}
+      VITE_HMR_HOST: ${VITE_HMR_HOST:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
+      VITE_HMR_PROTOCOL: ${VITE_HMR_PROTOCOL:-wss}
+      VITE_HMR_CLIENT_PORT: ${VITE_HMR_CLIENT_PORT:-443}
+      NODE_OPTIONS: "--max-old-space-size=4096"
     volumes:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
     working_dir: /app
-    command: npm run dev -- --host 0.0.0.0
+    command: ["sh", "-c", "rm -rf /app/node_modules/.vite && npm run dev -- --host 0.0.0.0 --force"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:5173 || curl -f http://localhost:5173 || exit 1"]
       interval: 30s
@@ -218,6 +234,10 @@ services:
     ports:
       - "80:8080"
       - "443:8443"
+    environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:-worklex.cloudsenactpi.net}
+      SERVER_IP: ${SERVER_IP:-172.10.1.34}
+      LETSENCRYPT_DOMAIN: ${LETSENCRYPT_DOMAIN:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
     depends_on:
       - worklex_backend
       - worklex_frontend
@@ -266,18 +286,30 @@ services:
     profiles:
       - auth
     restart: unless-stopped
+    depends_on:
+      - vault_agent
+      - worklex_persistencia
     environment:
       KEYCLOAK_ADMIN: ${KEYCLOAK_USER:-admin}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_PASSWORD:-Admin123*}
-      KC_PROXY_HEADERS: "xforwarded"
-      KC_HOSTNAME: ${SERVER_IP:-203.161.47.73}
-      KC_HOSTNAME_STRICT: "false"
-      KC_HOSTNAME_STRICT_HTTPS: "false"
-      KC_HTTP_ENABLED: "true"
+      KC_PROXY: ${KC_PROXY:-edge}
+      KC_PROXY_HEADERS: ${KC_PROXY_HEADERS:-xforwarded}
+      KC_HOSTNAME: ${KC_HOSTNAME:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
+      KC_HOSTNAME_STRICT: "${KC_HOSTNAME_STRICT:-false}"
+      KC_HOSTNAME_STRICT_HTTPS: "${KC_HOSTNAME_STRICT_HTTPS:-false}"
+      KC_HTTP_ENABLED: "${KC_HTTP_ENABLED:-true}"
+      KC_DB: ${KC_DB:-postgres}
+      KC_DB_URL: ${KC_DB_URL:-jdbc:postgresql://worklex_persistencia:5432/postgres}
+      KC_DB_USERNAME: ${KC_DB_USERNAME:-postgres}
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_WAIT_TIMEOUT: ${VAULT_WAIT_TIMEOUT:-60}
       JAVA_OPTS_APPEND: "-Xms128m -Xmx384m -XX:+UseG1GC"
-    command: start-dev --http-port=8080
+    volumes:
+      - ./vault/scripts/keycloak-entrypoint.sh:/opt/keycloak/bin/vault-entrypoint.sh:ro
+      - vault_secrets_auth:/run/secrets:ro
+    entrypoint: ["/bin/sh", "/opt/keycloak/bin/vault-entrypoint.sh"]
+    command: ["start-dev", "--http-port=8080"]
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     deploy:
       resources:
         limits:
@@ -286,34 +318,7 @@ services:
     networks:
       - worklex_network
 
-  # ── 8. [OPCIONAL / PERFIL vault] Secret Management: HashiCorp Vault ─────────
-  vault:
-    image: hashicorp/vault:1.15.6
-    container_name: worklex_vault
-    profiles:
-      - vault
-    restart: unless-stopped
-    ports:
-      - "8200:8200"
-    cap_add:
-      - IPC_LOCK
-    environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_ROOT_TOKEN_ID:-wlx_vault_master_token_2026}
-      VAULT_ADDR: "http://127.0.0.1:8200"
-    volumes:
-      - ./config:/vault/config
-      - ./data:/vault/data
-      - ./logs:/vault/logs
-    command: vault server -config=/vault/config/vault.hcl
-    deploy:
-      resources:
-        limits:
-          cpus: '0.20'
-          memory: 128M
-    networks:
-      - worklex_network
-
-  # ── 9. [OPCIONAL / PERFIL firewall] CrowdSec Intrusion Prevention ───────────
+  # ── 8. [OPCIONAL / PERFIL firewall] CrowdSec Intrusion Prevention ───────────
   crowdsec:
     image: crowdsecurity/crowdsec:v1.6.0
     container_name: worklex_firewall
@@ -330,13 +335,16 @@ services:
     networks:
       - worklex_network
 
-  # ── 10. [OPCIONAL / PERFIL ssl] Certbot Let's Encrypt Renewer ───────────────
+  # ── 9. [OPCIONAL / PERFIL ssl] Certbot Let's Encrypt Renewer ────────────────
   worklex_certbot:
     image: certbot/certbot:v2.11.0
     container_name: worklex_certbot
     profiles:
       - ssl
     restart: unless-stopped
+    environment:
+      LETSENCRYPT_DOMAIN: ${LETSENCRYPT_DOMAIN:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-admin@worklex.cloudsenactpi.net}
     entrypoint: ["sh", "-c"]
     command: >
       "while :; do
@@ -362,7 +370,33 @@ networks:
     driver: bridge
 
 volumes:
+  vault_data:
+  vault_logs:
   worklex_data:
   minio_data:
   frontend_node_modules:
   worklex_staticfiles:
+  vault_secrets_db:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_minio:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_auth:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_backend:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755

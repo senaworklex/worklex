@@ -4,31 +4,43 @@ services:
     container_name: worklex_auth
     profiles:
       - auth
-
+    restart: unless-stopped
     environment:
       KEYCLOAK_ADMIN: ${KEYCLOAK_USER:-admin}
-      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_PASSWORD:-Admin123*}
-      KC_PROXY: "edge"
-      KC_PROXY_HEADERS: "xforwarded"
-      KC_HOSTNAME: ${SERVER_IP:-${PUBLIC_IP:-203.161.47.73}}
-      KC_HOSTNAME_STRICT: "false"
-      KC_HOSTNAME_STRICT_HTTPS: "false"
-      KC_HTTP_ENABLED: "true"
+      KC_PROXY: ${KC_PROXY:-edge}
+      KC_PROXY_HEADERS: ${KC_PROXY_HEADERS:-xforwarded}
+      KC_HOSTNAME: ${KC_HOSTNAME:-${DOMAIN_NAME:-worklex.cloudsenactpi.net}}
+      KC_HOSTNAME_STRICT: "${KC_HOSTNAME_STRICT:-false}"
+      KC_HOSTNAME_STRICT_HTTPS: "${KC_HOSTNAME_STRICT_HTTPS:-false}"
+      KC_HTTP_ENABLED: "${KC_HTTP_ENABLED:-true}"
+      KC_DB: ${KC_DB:-postgres}
+      KC_DB_URL: ${KC_DB_URL:-jdbc:postgresql://worklex_persistencia:5432/postgres}
+      KC_DB_USERNAME: ${KC_DB_USERNAME:-postgres}
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_WAIT_TIMEOUT: ${VAULT_WAIT_TIMEOUT:-60}
       JAVA_OPTS_APPEND: "-Xms128m -Xmx384m -XX:+UseG1GC"
-
-    command: start-dev --http-port=8080
-
+    volumes:
+      - ./vault/scripts/keycloak-entrypoint.sh:/opt/keycloak/bin/vault-entrypoint.sh:ro
+      - vault_secrets_auth:/run/secrets:ro
+    entrypoint: ["/bin/sh", "/opt/keycloak/bin/vault-entrypoint.sh"]
+    command: ["start-dev", "--http-port=8080"]
     ports:
-      - "8080:8080"
-
+      - "127.0.0.1:8080:8080"
     deploy:
       resources:
         limits:
           cpus: '0.50'
           memory: 450M
-
     networks:
       - worklex_network
+
+volumes:
+  vault_secrets_auth:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
 
 networks:
   worklex_network:

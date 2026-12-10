@@ -6,11 +6,23 @@ import {
 } from '../utils/sessionManager';
 
 const API_BASE = (() => {
-  if (typeof window !== 'undefined') {
-    // Si corre en Vite (5173) o Nginx (80/443/custom), usar ruta relativa '/api' para evitar fallos de CORS y accesos móviles
-    return '/api';
+  const configured = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (configured) {
+    return configured;
   }
-  return import.meta.env.VITE_API_URL || '/api';
+  return '/api';
+})();
+
+const MEDIA_BASE = (() => {
+  const configured = (import.meta.env.VITE_MEDIA_URL || '').trim().replace(/\/+$/, '');
+  if (!configured) {
+    return '';
+  }
+  // En navegador, si VITE_MEDIA_URL coincide con el origen actual, usar rutas relativas /api/media/...
+  if (typeof window !== 'undefined' && window.location?.origin === configured) {
+    return '';
+  }
+  return configured;
 })();
 
 // ─── Tipos ───────────────────────────────────────────────────────────────────
@@ -711,7 +723,65 @@ export interface MediaUploadResponse {
   proxy_url: string;
   url: string;
   size: number;
+  original_size?: number;
+  saved_bytes?: number;
+  saved_percent?: number;
+  optimized?: boolean;
+  width?: number | null;
+  height?: number | null;
+  replaced_previous?: boolean;
   content_type: string;
+}
+
+export type MediaBucketName =
+  | 'worklex-media'
+  | 'dictionary-images'
+  | 'dictionary-audios'
+  | 'dictionary-videos'
+  | 'exam-submissions';
+
+const MEDIA_VALIDATION_RULES = {
+  image: {
+    extensions: ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.jfif'],
+    maxBytes: 8 * 1024 * 1024,
+    maxLabel: '8 MB',
+  },
+  audio: {
+    extensions: ['.mp3', '.wav', '.ogg', '.m4a', '.webm'],
+    maxBytes: 15 * 1024 * 1024,
+    maxLabel: '15 MB',
+  },
+  video: {
+    extensions: ['.mp4', '.webm', '.mov'],
+    maxBytes: 100 * 1024 * 1024,
+    maxLabel: '100 MB',
+  },
+} as const;
+
+export function validateMediaFile(file: File, bucket: MediaBucketName): string | null {
+  if (!file || file.size <= 0) {
+    return 'El archivo seleccionado está vacío.';
+  }
+  const dotIdx = file.name.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '';
+  const mime = (file.type || '').toLowerCase();
+
+  let category: 'image' | 'audio' | 'video' = 'image';
+  if (bucket === 'dictionary-audios' || mime.startsWith('audio/') || MEDIA_VALIDATION_RULES.audio.extensions.includes(ext as any)) {
+    category = 'audio';
+  } else if (bucket === 'dictionary-videos' || mime.startsWith('video/') || MEDIA_VALIDATION_RULES.video.extensions.includes(ext as any)) {
+    category = 'video';
+  }
+
+  const rule = MEDIA_VALIDATION_RULES[category];
+  if (!rule.extensions.includes(ext as any)) {
+    return `Formato no permitido (${ext || 'desconocido'}). Formatos válidos: ${rule.extensions.join(', ')}.`;
+  }
+  if (file.size > rule.maxBytes) {
+    const actualMb = (file.size / (1024 * 1024)).toFixed(2);
+    return `El archivo supera el límite permitido de ${rule.maxLabel} (archivo actual: ${actualMb} MB).`;
+  }
+  return null;
 }
 
 export async function getDocuments(params?: {
@@ -773,11 +843,23 @@ export async function deleteDocument(docId: string): Promise<void> {
 
 export async function uploadMediaFile(
   file: File,
-  bucket: 'dictionary-images' | 'dictionary-audios' | 'dictionary-videos' | 'exam-submissions' = 'dictionary-images'
+  bucket: MediaBucketName = 'dictionary-images',
+  options?: { replaceKey?: string; previousUrl?: string }
 ): Promise<MediaUploadResponse> {
+  const validationError = validateMediaFile(file, bucket);
+  if (validationError) {
+    throw new ApiError(validationError, 400);
+  }
+
   const formData = new FormData();
   formData.append('file', file);
   formData.append('bucket', bucket);
+  if (options?.replaceKey) {
+    formData.append('replace_key', options.replaceKey);
+  }
+  if (options?.previousUrl) {
+    formData.append('previous_url', options.previousUrl);
+  }
 
   const token = getAccessTokenOrExpire();
   const headers: HeadersInit = {};
@@ -792,6 +874,18 @@ export async function uploadMediaFile(
   });
 
   return handleResponse<MediaUploadResponse>(response);
+}
+
+export async function deleteMediaFile(
+  bucket: MediaBucketName,
+  fileKey: string
+): Promise<{ deleted: boolean; bucket: string; file_key: string }> {
+  const cleanKey = fileKey.replace(/^\/+/, '');
+  const response = await fetch(`${API_BASE}/media/${encodeURIComponent(bucket)}/${encodeURI(cleanKey)}/`, {
+    method: 'DELETE',
+    headers: getAuthHeaders(),
+  });
+  return handleResponse<{ deleted: boolean; bucket: string; file_key: string }>(response);
 }
 
 // ─── Test Results API ────────────────────────────────────────────────────────
@@ -1356,7 +1450,7 @@ export function getMediaUrl(bucket: string, fileKey?: string): string {
   }
   clean = clean.replace(/^\/+/, '');
 
-  return `/api/media/${bucket}/${clean}`;
+  return `${MEDIA_BASE}/api/media/${bucket}/${clean}`;
 }
 
 export function resolveMediaUrl(pathOrUrl?: string, defaultBucket: string = 'dictionary-images'): string {
@@ -1377,20 +1471,20 @@ export function resolveMediaUrl(pathOrUrl?: string, defaultBucket: string = 'dic
 
   // Rutas que ya apuntan a /api/media/...
   if (clean.startsWith('/api/media/')) {
-    return clean;
+    return `${MEDIA_BASE}${clean}`;
   }
   if (clean.startsWith('api/media/')) {
-    return `/${clean}`;
+    return `${MEDIA_BASE}/${clean}`;
   }
 
   // Si viene con bucket conocido
   const knownBuckets = ['dictionary-images', 'dictionary-audios', 'dictionary-videos', 'exam-audios', 'exam-submissions'];
   for (const b of knownBuckets) {
     if (clean.startsWith(`${b}/`)) {
-      return `/api/media/${clean}`;
+      return `${MEDIA_BASE}/api/media/${clean}`;
     }
     if (clean.startsWith(`/${b}/`)) {
-      return `/api/media${clean}`;
+      return `${MEDIA_BASE}/api/media${clean}`;
     }
   }
 
@@ -1404,7 +1498,7 @@ export function resolveMediaUrl(pathOrUrl?: string, defaultBucket: string = 'dic
   } else if (pureKey.endsWith('.png') || pureKey.endsWith('.jpg') || pureKey.endsWith('.jpeg') || pureKey.endsWith('.webp') || pureKey.endsWith('.svg')) {
     bucket = 'dictionary-images';
   }
-  return `/api/media/${bucket}/${pureKey}`;
+  return `${MEDIA_BASE}/api/media/${bucket}/${pureKey}`;
 }
 
 export async function uploadSpeakingAudio(

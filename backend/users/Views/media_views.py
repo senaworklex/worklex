@@ -14,6 +14,10 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 
 from ..authentication import OptionalJWTAuthentication
+from ..services.media_optimizer import (
+    MediaValidationError,
+    validate_and_optimize_upload,
+)
 from ..services.storage_service import (
     StorageService,
     StorageError,
@@ -233,10 +237,22 @@ class MediaProxyAPIView(APIView):
                 response['Content-Range'] = content_range
 
             response['Accept-Ranges'] = 'bytes'
+            response['Content-Disposition'] = 'inline'
             if clean_bucket == 'dictionary-images' or final_content_type.startswith('image/'):
                 response['Cache-Control'] = 'public, max-age=31536000, immutable'
+            elif final_content_type.startswith(('audio/', 'video/')):
+                response['Cache-Control'] = 'public, max-age=604800'
             else:
-                response['Cache-Control'] = 'public, max-age=604800, immutable'
+                response['Cache-Control'] = 'public, max-age=86400'
+            etag = StorageService.get_file_etag(clean_bucket, clean_key)
+            if etag:
+                quoted_etag = f'"{etag}"'
+                if not byte_range and request.META.get('HTTP_IF_NONE_MATCH') == quoted_etag:
+                    not_mod = HttpResponse(status=status.HTTP_304_NOT_MODIFIED)
+                    not_mod['ETag'] = quoted_etag
+                    not_mod['Cache-Control'] = response['Cache-Control']
+                    return not_mod
+                response['ETag'] = quoted_etag
             response['X-Content-Type-Options'] = 'nosniff'
 
             return response
@@ -260,19 +276,56 @@ class MediaProxyAPIView(APIView):
             logger.error(f"MediaProxy controlado fallback por error: {e}")
             return build_media_fallback_response(clean_bucket, clean_key, reason='Internal Error')
 
+    def delete(self, request, bucket_name: str, file_key: str):
+        """
+        DELETE /api/media/<bucket_name>/<file_key>/
+        Permite eliminar un archivo multimedia en MinIO (solo usuarios autenticados ADMIN/SUPERADMIN/TEACHER).
+        """
+        from urllib.parse import unquote
+        from ..authentication import CustomJWTAuthentication
+
+        jwt_auth = CustomJWTAuthentication()
+        try:
+            auth_result = jwt_auth.authenticate(request)
+        except Exception:
+            auth_result = None
+
+        if not auth_result:
+            return Response({'error': 'Autenticación requerida para eliminar archivos.'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        user, _ = auth_result
+        user_role = str(getattr(user, 'role_id', '') or getattr(user, 'role', '')).upper()
+        if user_role not in ('SUPERADMIN', 'ADMIN', 'TEACHER'):
+            return Response({'error': 'No tienes permisos para eliminar archivos multimedia.'}, status=status.HTTP_403_FORBIDDEN)
+
+        clean_bucket = bucket_name.strip()
+        clean_key = unquote(file_key).strip('/')
+        if clean_bucket in ('exam-audios', 'exam-submissions') and user_role != 'SUPERADMIN':
+            return Response({'error': 'No se permite eliminar recursos del examen.'}, status=status.HTTP_403_FORBIDDEN)
+
+        deleted = StorageService.delete_file(clean_bucket, clean_key)
+        if not deleted:
+            return Response({'error': 'No se pudo eliminar el archivo en MinIO.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        return Response({'deleted': True, 'bucket': clean_bucket, 'file_key': clean_key}, status=status.HTTP_200_OK)
+
 
 class MediaUploadAPIView(APIView):
     """
     POST /api/media/upload/
     
-    Subida directa de archivos multimedia al storage interno de MinIO.
-    Requiere autenticación (Admin / SuperAdmin / Docente según bucket).
+    Subida directa de archivos multimedia al storage interno de MinIO con:
+    - Validación estricta de formato y tamaño por tipo de archivo.
+    - Optimización automática de imágenes (redimensionamiento + compresión WebP).
+    - Reemplazo seguro opcional (replace_key / previous_url) eliminando el recurso previo.
     """
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         uploaded_file = request.FILES.get('file')
-        bucket_name = request.data.get('bucket', 'dictionary-images')
+        bucket_name = (request.data.get('bucket') or 'dictionary-images').strip()
+        replace_key = (request.data.get('replace_key') or '').strip()
+        previous_url = (request.data.get('previous_url') or '').strip()
 
         if not uploaded_file:
             return Response({'error': 'No se proporcionó ningún archivo.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -286,26 +339,49 @@ class MediaUploadAPIView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        try:
+            processed = validate_and_optimize_upload(
+                file_obj=uploaded_file,
+                bucket_name=bucket_name,
+                filename=uploaded_file.name,
+                content_type=uploaded_file.content_type,
+            )
+        except MediaValidationError as exc:
+            return Response({'error': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
         import uuid
-        import os
-        ext = os.path.splitext(uploaded_file.name)[1].lower()
-        unique_filename = f"{uuid.uuid4().hex}{ext}"
+        unique_filename = f"{uuid.uuid4().hex}{processed.extension}"
 
         try:
             proxy_url = StorageService.upload_file(
                 bucket_name=bucket_name,
                 file_key=unique_filename,
-                file_data=uploaded_file,
-                content_type=uploaded_file.content_type
+                file_data=processed.data,
+                content_type=processed.content_type,
             )
+
+            # Limpieza opcional de archivo reemplazado (solo dentro del mismo bucket)
+            old_key = replace_key
+            if not old_key and previous_url and f"/{bucket_name}/" in previous_url:
+                old_key = previous_url.split(f"/{bucket_name}/", 1)[1].strip('/')
+            replaced = False
+            if old_key and old_key != unique_filename:
+                replaced = StorageService.delete_file(bucket_name, old_key)
 
             return Response({
                 'file_key': unique_filename,
                 'bucket': bucket_name,
                 'proxy_url': proxy_url,
-                'url': proxy_url, # Alias estándar para frontend
-                'size': uploaded_file.size,
-                'content_type': uploaded_file.content_type
+                'url': proxy_url,
+                'size': processed.optimized_size,
+                'original_size': processed.original_size,
+                'saved_bytes': processed.saved_bytes,
+                'saved_percent': processed.saved_percent,
+                'optimized': processed.optimized,
+                'width': processed.width,
+                'height': processed.height,
+                'content_type': processed.content_type,
+                'replaced_previous': replaced,
             }, status=status.HTTP_201_CREATED)
 
         except StorageUnavailableError as e:

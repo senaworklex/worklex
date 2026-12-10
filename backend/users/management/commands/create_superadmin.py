@@ -1,5 +1,6 @@
 # backend/users/management/commands/create_superadmin.py
 import os
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.contrib.auth.hashers import make_password
 from users.Models.modelsSENA import Person, User
@@ -9,8 +10,19 @@ class Command(BaseCommand):
     help = 'Crea o sincroniza el SuperAdmin inicial de forma 100% idempotente'
 
     def handle(self, *args, **options):
-        email = os.environ.get('SUPERADMIN_EMAIL', 'superadmin@worklex.com').strip().lower()
-        password = os.environ.get('SUPERADMIN_PASSWORD', 'SuperAdmin123*')
+        email = (
+            getattr(settings, 'SUPERADMIN_EMAIL', '')
+            or os.environ.get('SUPERADMIN_EMAIL', 'superadmin@worklex.com')
+        ).strip().lower()
+        password = (
+            getattr(settings, 'SUPERADMIN_PASSWORD', '')
+            or os.environ.get('SUPERADMIN_PASSWORD', '')
+        ).strip()
+        if not password:
+            self.stderr.write(self.style.WARNING(
+                'SUPERADMIN_PASSWORD no configurado en HashiCorp Vault ni en entorno; se omite sincronización de contraseña.'
+            ))
+            return
         doc_num = '0000000000'
 
         person_defaults = {
@@ -61,7 +73,7 @@ class Command(BaseCommand):
 
         if created_person:
             self.stdout.write(self.style.SUCCESS(
-                f'SuperAdmin creado exitosamente: {person.email} / {password} (doc_num={person.doc_num})'
+                f'SuperAdmin creado exitosamente: {person.email} (doc_num={person.doc_num}, contraseña gestionada por Vault)'
             ))
         else:
             self.stdout.write(self.style.SUCCESS(

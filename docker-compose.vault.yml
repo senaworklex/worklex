@@ -2,28 +2,59 @@ services:
   vault:
     image: hashicorp/vault:1.15.6
     container_name: worklex_vault
-    profiles:
-      - vault
-
+    restart: unless-stopped
     ports:
-      - "8200:8200"
-
+      - "127.0.0.1:8200:8200"
     cap_add:
       - IPC_LOCK
-
+    environment:
+      VAULT_ADDR: "http://127.0.0.1:8200"
     volumes:
-      - ./config:/vault/config
-      - ./data:/vault/data
-      - ./logs:/vault/logs
-
+      - ./config/vault.hcl:/vault/config/vault.hcl:ro
+      - vault_data:/vault/data
+      - vault_logs:/vault/logs
     command: vault server -config=/vault/config/vault.hcl
-
+    healthcheck:
+      test: ["CMD-SHELL", "vault status >/dev/null 2>&1; rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 2 ]"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     deploy:
       resources:
         limits:
           cpus: '0.20'
           memory: 128M
+    networks:
+      worklex_network:
+        aliases:
+          - vault
+          - worklex_vault
 
+  vault_agent:
+    image: hashicorp/vault:1.15.6
+    container_name: worklex_vault_agent
+    restart: unless-stopped
+    depends_on:
+      vault:
+        condition: service_healthy
+    environment:
+      VAULT_ENABLED: ${VAULT_ENABLED:-true}
+      VAULT_ADDR: ${VAULT_ADDR:-http://worklex_vault:8200}
+    volumes:
+      - ./vault/agent.hcl:/vault/config/agent.hcl:ro
+      - ./vault/templates:/vault/templates:ro
+      - ./vault/approle:/vault/approle:ro
+      - ./vault/scripts/vault-agent-entrypoint.sh:/vault/scripts/vault-agent-entrypoint.sh:ro
+      - vault_secrets_db:/run/secrets/db
+      - vault_secrets_minio:/run/secrets/minio
+      - vault_secrets_auth:/run/secrets/auth
+      - vault_secrets_backend:/run/secrets/backend
+    entrypoint: ["/bin/sh", "/vault/scripts/vault-agent-entrypoint.sh"]
+    deploy:
+      resources:
+        limits:
+          cpus: '0.15'
+          memory: 96M
     networks:
       - worklex_network
 
@@ -31,3 +62,31 @@ networks:
   worklex_network:
     name: worklex_network
     driver: bridge
+
+volumes:
+  vault_data:
+  vault_logs:
+  vault_secrets_db:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_minio:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_auth:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755
+  vault_secrets_backend:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4m,mode=0755

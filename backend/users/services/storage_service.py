@@ -70,6 +70,7 @@ class StorageService:
 
         try:
             import boto3
+            from botocore import UNSIGNED
             from botocore.client import Config
         except ImportError:
             logger.error("boto3 no está instalado en el entorno de Python.")
@@ -120,28 +121,38 @@ class StorageService:
             os.getenv('AWS_SECRET_ACCESS_KEY') or
             os.getenv('MINIO_ROOT_PASSWORD') or
             os.getenv('MINIO_SECRET_KEY') or
-            os.getenv('MINIO_PASSWORD', 'Admin123*')
+            os.getenv('MINIO_PASSWORD') or
+            ''
         )
+        allow_anonymous = bool(getattr(settings, 'S3_ALLOW_ANONYMOUS', True))
+        if not secret_key and not allow_anonymous:
+            raise StorageUnavailableError(
+                "Credencial MINIO_SECRET_KEY no disponible (verifica HashiCorp Vault o entorno local)."
+            )
 
         try:
-            cls._client = boto3.client(
-                's3',
-                endpoint_url=endpoint_url,
-                aws_access_key_id=access_key,
-                aws_secret_access_key=secret_key,
-                config=Config(
-                    signature_version='s3v4',
-                    s3={'addressing_style': 'path'},
-                    connect_timeout=3,
-                    read_timeout=10,
-                    retries={'max_attempts': 2}
-                ),
-                region_name='us-east-1'
+            use_unsigned = (not secret_key) and allow_anonymous
+            s3_config = Config(
+                signature_version=UNSIGNED if use_unsigned else 's3v4',
+                s3={'addressing_style': 'path'},
+                connect_timeout=5,
+                read_timeout=15,
+                retries={'max_attempts': 3}
             )
+            client_kwargs = {
+                'endpoint_url': endpoint_url,
+                'config': s3_config,
+                'region_name': 'us-east-1',
+            }
+            if not use_unsigned:
+                client_kwargs['aws_access_key_id'] = access_key
+                client_kwargs['aws_secret_access_key'] = secret_key
+
+            cls._client = boto3.client('s3', **client_kwargs)
             return cls._client
         except Exception as e:
-            logger.error(f"Error inicializando cliente S3 MinIO ({endpoint_url}): {e}")
-            raise StorageUnavailableError(f"No fue posible conectar con MinIO ({endpoint_url}): {e}")
+            logger.error(f"Error inicializando cliente S3 ({endpoint_url}): {e}")
+            raise StorageUnavailableError(f"No fue posible conectar con el almacenamiento S3 ({endpoint_url}): {e}")
 
     @classmethod
     def ensure_bucket_exists(cls, bucket_name: str) -> bool:
@@ -168,10 +179,15 @@ class StorageService:
                     client.create_bucket(Bucket=bucket_name)
                     cls._buckets_verified.add(bucket_name)
                     logger.info(f"Bucket creado exitosamente: {bucket_name}")
-                    if bucket_name in {'dictionary-images', 'dictionary-audios', 'dictionary-videos'}:
+                    default_bucket = getattr(settings, 'MINIO_DEFAULT_BUCKET', 'worklex-media')
+                    if bucket_name in {default_bucket, 'dictionary-images', 'dictionary-audios', 'dictionary-videos'}:
                         cls.set_public_policy(bucket_name)
                     return True
                 except Exception as create_err:
+                    create_code = getattr(getattr(create_err, 'response', {}), 'get', lambda _: {})('Error', {}).get('Code', '')
+                    if create_code in ('BucketAlreadyOwnedByYou', 'BucketAlreadyExists') or 'already exists' in str(create_err).lower():
+                        cls._buckets_verified.add(bucket_name)
+                        return True
                     logger.warning(f"No se pudo crear el bucket '{bucket_name}': {create_err}")
                     return False
             else:
@@ -199,12 +215,17 @@ class StorageService:
             client.put_bucket_policy(Bucket=bucket_name, Policy=json.dumps(policy))
             logger.info(f"Política pública de descarga configurada exitosamente para '{bucket_name}'.")
         except Exception as e:
-            logger.warning(f"No se pudo aplicar política pública en MinIO para '{bucket_name}': {e}")
+            # SeaweedFS S3 en modo pruebas puede responder NotImplemented para PutBucketPolicy
+            if 'NotImplemented' in str(e) or 'MethodNotAllowed' in str(e):
+                logger.debug(f"PutBucketPolicy no requerido/soportado por el proveedor S3 para '{bucket_name}'.")
+            else:
+                logger.warning(f"No se pudo aplicar política pública S3 para '{bucket_name}': {e}")
 
     @classmethod
     def ensure_all_buckets(cls):
         """Intenta asegurar todos los buckets estándar de forma silenciosa y no bloqueante con permisos públicos."""
-        public_buckets = {'dictionary-images', 'dictionary-audios', 'dictionary-videos'}
+        default_bucket = getattr(settings, 'MINIO_DEFAULT_BUCKET', 'worklex-media')
+        public_buckets = {default_bucket, 'dictionary-images', 'dictionary-audios', 'dictionary-videos'}
         for name in cls.BUCKETS.values():
             try:
                 cls.ensure_bucket_exists(name)
@@ -219,16 +240,25 @@ class StorageService:
         bucket_name: str,
         file_key: str,
         file_data: Union[bytes, BinaryIO, io.BytesIO],
-        content_type: Optional[str] = None
+        content_type: Optional[str] = None,
+        cache_control: Optional[str] = None
     ) -> str:
         """
         Sube un archivo a MinIO y retorna la URL relativa de proxy para el frontend.
-        Ejemplo retornado: '/api/media/dictionary-images/word-123.jpg'
+        Ejemplo retornado: '/api/media/dictionary-images/word-123.webp'
         """
         # Determinar tipo de contenido si no se proporcionó
         if not content_type:
             guessed_type, _ = mimetypes.guess_type(file_key)
             content_type = guessed_type or 'application/octet-stream'
+
+        if not cache_control:
+            if content_type.startswith('image/'):
+                cache_control = 'public, max-age=31536000, immutable'
+            elif content_type.startswith(('audio/', 'video/')):
+                cache_control = 'public, max-age=604800'
+            else:
+                cache_control = 'public, max-age=86400'
 
         # Normalizar datos a bytes o archivo binario
         body = file_data
@@ -243,13 +273,31 @@ class StorageService:
         try:
             client = cls.get_client()
             cls.ensure_bucket_exists(bucket_name)
-            client.put_object(
-                Bucket=bucket_name,
-                Key=file_key,
-                Body=body,
-                ContentType=content_type
-            )
-            logger.info(f"Archivo subido exitosamente a MinIO: {bucket_name}/{file_key}")
+            try:
+                client.put_object(
+                    Bucket=bucket_name,
+                    Key=file_key,
+                    Body=body,
+                    ContentType=content_type,
+                    CacheControl=cache_control
+                )
+            except Exception as put_err:
+                if 'NoSuchBucket' in str(put_err):
+                    cls._buckets_verified.discard(bucket_name)
+                    cls.ensure_bucket_exists(bucket_name)
+                    client.put_object(
+                        Bucket=bucket_name,
+                        Key=file_key,
+                        Body=body,
+                        ContentType=content_type,
+                        CacheControl=cache_control
+                    )
+                else:
+                    raise
+            # Invalidar caché de catálogo para que el nuevo archivo sea visible de inmediato
+            cls._key_catalog.pop(bucket_name, None)
+            cls._resolved_keys_cache.pop((bucket_name, file_key.strip('/').lower()), None)
+            logger.info(f"Archivo subido exitosamente a S3 ({bucket_name}/{file_key})")
             return cls.get_proxy_url(bucket_name, file_key)
         except Exception as e:
             logger.warning(f"Advertencia al almacenar archivo en MinIO ({bucket_name}/{file_key}): {e}. Retornando URL de proxy.")
@@ -431,15 +479,29 @@ class StorageService:
     @classmethod
     def delete_file(cls, bucket_name: str, file_key: str) -> bool:
         """
-        Elimina un archivo de MinIO. Retorna True si se ejecutó con éxito.
+        Elimina un archivo de MinIO e invalida cachés locales. Retorna True si se ejecutó con éxito.
         """
         client = cls.get_client()
         try:
-            client.delete_object(Bucket=bucket_name, Key=file_key)
+            clean_key = (file_key or '').strip('/')
+            client.delete_object(Bucket=bucket_name, Key=clean_key)
+            cls._key_catalog.pop(bucket_name, None)
+            cls._resolved_keys_cache.pop((bucket_name, clean_key.lower()), None)
             return True
         except Exception as e:
             logger.warning(f"Error al eliminar archivo '{file_key}' de '{bucket_name}': {e}")
             return False
+
+    @classmethod
+    def get_file_etag(cls, bucket_name: str, file_key: str) -> Optional[str]:
+        """Obtiene el ETag de un objeto para validación condicional HTTP 304."""
+        try:
+            client = cls.get_client()
+            meta = client.head_object(Bucket=bucket_name, Key=file_key.strip('/'))
+            etag = meta.get('ETag')
+            return str(etag).strip('"') if etag else None
+        except Exception:
+            return None
 
     @classmethod
     def file_exists(cls, bucket_name: str, file_key: str) -> bool:
